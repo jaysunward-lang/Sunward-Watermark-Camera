@@ -1,0 +1,55 @@
+name: Android test APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      EXPO_NO_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check app and database
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+      - name: Generate native Android project
+        run: |
+          npx expo prebuild --platform android --no-install
+          # Align the native video renderer with the Media3 version used by expo-video.
+          sed -i 's/def media3_version = "1.8.0"/def media3_version = "1.9.1"/' node_modules/@stefanmartin/expo-video-watermark/android/build.gradle
+      - name: Build standalone ARM64 APK
+        working-directory: android
+        env:
+          NODE_ENV: production
+        run: |
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --max-workers=3 --no-daemon --console=plain -Dorg.gradle.jvmargs='-Xmx4096m -XX:MaxMetaspaceSize=1024m'
+      - name: Verify APK and bundled JavaScript
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk Sunward-Camera-arm64.apk
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          "$tools/apksigner" verify --verbose Sunward-Camera-arm64.apk
+          "$tools/aapt" dump badging Sunward-Camera-arm64.apk | grep -E '^(package|sdkVersion|targetSdkVersion|native-code|uses-permission|launchable-activity)'
+          unzip -Z1 Sunward-Camera-arm64.apk | grep -Fx 'assets/index.android.bundle'
+          sha256sum Sunward-Camera-arm64.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: Sunward-Camera-arm64.apk
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
