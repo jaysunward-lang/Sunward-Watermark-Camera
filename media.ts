@@ -24,7 +24,9 @@ export async function storeMedia(
       if (!renderer) throw new Error('视频水印需要安装原生版。');
       await renderer.watermarkVideo(sourceVideo, image, file.uri);
     } else {
-      await new File(image).copy(file);
+      // On iOS react-native-view-shot returns an absolute path, not a file URL.
+      const imageUri = image.startsWith('/') ? 'file://' + image : image;
+      await new File(imageUri).copy(file);
     }
     if (!file.exists || !file.size) throw new Error('未生成有效文件，请检查存储空间。');
     const { template, stamp, capturedAt } = frame;
