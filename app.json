@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "Sunward 水印相机",
+    "slug": "sunward-watermark-camera",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "backgroundColor": "#101416",
+    "ios": {
+      "bundleIdentifier": "com.jaysunward.watermarkcamera",
+      "supportsTablet": false
+    },
+    "android": {
+      "package": "com.jaysunward.watermarkcamera",
+      "allowBackup": false
+    },
+    "plugins": [
+      ["expo-camera", {
+        "cameraPermission": "使用相机拍摄带水印的照片和视频。",
+        "microphonePermission": "为拍摄的视频录制声音。",
+        "recordAudioAndroid": true,
+        "barcodeScannerEnabled": false
+      }],
+      "expo-sqlite",
+      "expo-sharing",
+      ["expo-build-properties", { "android": { "minSdkVersion": 33 } }],
+      "expo-video",
+      "expo-status-bar"
+    ]
+  }
+}
