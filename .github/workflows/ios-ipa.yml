@@ -1,0 +1,76 @@
+name: iPhone test IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  iphone:
+    runs-on: macos-26
+    timeout-minutes: 50
+    env:
+      EXPO_NO_TELEMETRY: '1'
+      COCOAPODS_DISABLE_STATS: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Check app and SQLite
+        run: |
+          xcodebuild -version
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+      - name: Generate native iOS project and install pods
+        run: |
+          npx expo prebuild --platform ios --no-install
+          cd ios
+          pod install || pod install --repo-update
+          grep -E 'ExpoVideoWatermark|ExpoCamera|ExpoSQLite|react-native-view-shot' Podfile.lock
+      - name: Build iPhone release without Apple signing credentials
+        env:
+          NODE_ENV: production
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=(ios/*.xcodeproj)
+          scheme=$(basename "$project" .xcodeproj)
+          workspace=(ios/*.xcworkspace)
+          echo "Building $workspace / $scheme"
+          xcodebuild -workspace "$workspace" -scheme "$scheme" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/BuildData" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' COMPILER_INDEX_STORE_ENABLE=NO build > "$RUNNER_TEMP/xcode.log" 2>&1 || {
+            grep -E 'error:|fatal:|exception|Command .* failed' "$RUNNER_TEMP/xcode.log" | tail -60 || true
+            tail -70 "$RUNNER_TEMP/xcode.log"
+            exit 1
+          }
+          tail -3 "$RUNNER_TEMP/xcode.log"
+      - name: Validate device executable and package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=("$RUNNER_TEMP"/BuildData/Build/Products/Release-iphoneos/*.app)
+          info="$app/Info.plist"
+          binary="$app/$(plutil -extract CFBundleExecutable raw "$info")"
+          lipo -verify_arch arm64 "$binary"
+          xcrun vtool -show-build "$binary"
+          for field in CFBundleIdentifier CFBundleDisplayName MinimumOSVersion NSCameraUsageDescription NSMicrophoneUsageDescription NSPhotoLibraryAddUsageDescription; do
+            plutil -extract "$field" raw "$info"
+          done
+          test -s "$app/main.jsbundle"
+          test ! -f "$app/embedded.mobileprovision"
+          mkdir Payload
+          ditto "$app" "Payload/$(basename "$app")"
+          zip -qry Sunward-Camera-unsigned.ipa Payload
+          unzip -tq Sunward-Camera-unsigned.ipa
+          shasum -a 256 Sunward-Camera-unsigned.ipa
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Sunward-iPhone-unsigned
+          path: Sunward-Camera-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
