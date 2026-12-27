@@ -13,6 +13,11 @@
     "test": "node --experimental-strip-types --test database.test.mjs"
   },
   "private": true,
+  "expo": {
+    "autolinking": {
+      "buildFromSource": ["expo-camera", "ExpoCamera", "ExpoCameraBarcodeScanning"]
+    }
+  },
   "dependencies": {
     "@stefanmartin/expo-video-watermark": "1.0.0",
     "expo": "~58.1.5",

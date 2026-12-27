@@ -41,6 +41,9 @@ jobs:
           cd ios
           pod install || pod install --repo-update
           grep -E 'ExpoVideoWatermark|ExpoCamera|ExpoSQLite|react-native-view-shot' Podfile.lock
+          grep -F 'CameraViewModule.swift in Sources' Pods/Pods.xcodeproj/project.pbxproj > /dev/null || {
+            echo 'Camera native source missing from Pods build'; exit 1
+          }
       - name: Build iPhone release without Apple signing credentials
         env:
           NODE_ENV: production
@@ -82,6 +85,9 @@ jobs:
           info="$app/Info.plist"
           binary="$app/$(plutil -extract CFBundleExecutable raw "$info")"
           lipo "$binary" -verify_arch arm64
+          LC_ALL=C grep -aq 'sunwardZoomRange' "$binary" || {
+            echo 'Missing native camera controls in app'; exit 1
+          }
           xcrun vtool -show-build "$binary"
           for field in CFBundleIdentifier CFBundleDisplayName MinimumOSVersion NSCameraUsageDescription NSMicrophoneUsageDescription NSPhotoLibraryAddUsageDescription; do
             plutil -extract "$field" raw "$info"
