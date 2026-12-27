@@ -8,7 +8,12 @@ export interface Connection {
 }
 
 export type Template = { id: number; title: string; note: string };
+export type Flow = 'in' | 'out';
+export const flowLabel = (v: string) => v === 'in' ? '入库' : v === 'out' ? '出库' : '未分类';
 export type Capture = {
+  movement: Flow | '';
+  operator: string;
+  member: string;
   id: number;
   kind: 'photo' | 'video';
   filename: string;
@@ -34,7 +39,7 @@ function transaction<T>(db: Connection, write: () => T): T {
 export function initialize(db: Connection) {
   db.execSync('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;');
   const version = db.getFirstSync<{ user_version: number }>('PRAGMA user_version')!.user_version;
-  if (version > 2) throw new Error('数据库版本较新，请升级应用后再打开。');
+  if (version > 3) throw new Error('数据库版本较新，请升级应用后再打开。');
   if (version === 0) transaction(db, () => db.execSync(`
     CREATE TABLE templates (
       id INTEGER PRIMARY KEY,
@@ -80,6 +85,22 @@ export function initialize(db: Connection) {
       BEGIN INSERT INTO upload_queue(capture_id) VALUES(NEW.id); END;
     PRAGMA user_version = 2;
   `));
+  if (version < 3) transaction(db, () => db.execSync(`
+    DROP TRIGGER IF EXISTS queue_capture;
+    ALTER TABLE captures ADD COLUMN movement TEXT NOT NULL DEFAULT '' CHECK(movement IN ('','in','out'));
+    ALTER TABLE captures ADD COLUMN operator TEXT NOT NULL DEFAULT '';
+    ALTER TABLE captures ADD COLUMN member TEXT NOT NULL DEFAULT '';
+    ALTER TABLE settings ADD COLUMN movement TEXT NOT NULL DEFAULT 'in' CHECK(movement IN ('in','out'));
+    CREATE INDEX member_captures ON captures(member, captured_at DESC, id DESC);
+    PRAGMA user_version = 3;
+  `));
+}
+
+export function lastFlow(db: Connection): Flow {
+  return db.getFirstSync<{movement:Flow}>('SELECT movement FROM settings WHERE id=1')!.movement;
+}
+export function rememberFlow(db: Connection, value:Flow) {
+  db.runSync('UPDATE settings SET movement=? WHERE id=1',value);
 }
 
 export function autoUpload(db: Connection) {
@@ -89,17 +110,17 @@ export function setAutoUpload(db: Connection, enabled: boolean) {
   db.runSync('UPDATE settings SET auto_upload=? WHERE id=1', enabled ? 1 : 0);
 }
 export function queueHistory(db: Connection) {
-  db.execSync('INSERT OR IGNORE INTO upload_queue(capture_id) SELECT id FROM captures;');
+  db.execSync('INSERT OR IGNORE INTO upload_queue(capture_id) SELECT id FROM captures WHERE member=\'\';');
 }
-export function uploadSummary(db: Connection) {
+export function uploadSummary(db: Connection, member = "") {
   return db.getFirstSync<{total:number; pending:number; synced:number; failed:number}>(`
-    SELECT (SELECT count(*) FROM captures) total, count(*) - count(uploaded_at) pending,
-      count(uploaded_at) synced, count(NULLIF(last_error,'')) failed FROM upload_queue`)!;
+    SELECT (SELECT count(*) FROM captures WHERE member=?) total, count(*) - count(uploaded_at) pending,
+      count(uploaded_at) synced, count(NULLIF(last_error,'')) failed FROM upload_queue q JOIN captures c ON c.id=q.capture_id WHERE c.member=?`, member, member)!;
 }
-export function nextUpload(db: Connection, now: number) {
+export function nextUpload(db: Connection, now: number, member = '') {
   return db.getFirstSync<Capture & {attempts:number}>(`
     SELECT c.*, q.attempts FROM upload_queue q JOIN captures c ON c.id=q.capture_id
-    WHERE q.uploaded_at IS NULL AND q.retry_at <= ? ORDER BY q.retry_at, q.capture_id LIMIT 1`, now);
+    WHERE q.uploaded_at IS NULL AND q.retry_at <= ? AND c.member=? ORDER BY q.retry_at, q.capture_id LIMIT 1`, now, member);
 }
 export function uploadSuccess(db: Connection, id: number, now: number) {
   db.runSync("UPDATE upload_queue SET uploaded_at=?,last_error='' WHERE capture_id=?",now,id);
@@ -133,17 +154,23 @@ export function saveTemplate(db: Connection, input: Template) {
   return currentTemplate(db);
 }
 
-export function addCapture(db: Connection, item: Omit<Capture, 'id'>) {
-  // Preserve the exact rendered text even if the user edits their template later.
-  return db.runSync(
-    'INSERT INTO captures(kind, filename, template_id, title, note, stamp, captured_at) VALUES(?,?,?,?,?,?,?)',
-    item.kind, item.filename, item.template_id, item.title, item.note, item.stamp, item.captured_at
-  ).lastInsertRowId;
+// Only an explicit decision in the preview creates a queue entry.
+type NewCapture = Omit<Capture,'id'|'movement'|'operator'|'member'> & Partial<Pick<Capture,'movement'|'operator'|'member'>>;
+export function addCapture(db: Connection, item: NewCapture, upload=false) {
+  return transaction(db, () => {
+    const id = db.runSync(
+      'INSERT INTO captures(kind,filename,template_id,title,note,stamp,captured_at,movement,operator,member) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      item.kind,item.filename,item.template_id,item.title,item.note,item.stamp,item.captured_at,
+      item.movement ?? '',item.operator ?? '',item.member ?? ''
+    ).lastInsertRowId;
+    if (upload) db.runSync('INSERT INTO upload_queue(capture_id) VALUES(?)', id);
+    return id;
+  });
 }
 
-export function history(db: Connection, offset = 0, limit = 30) {
+export function history(db: Connection, offset = 0, limit = 30, member = '') {
   return db.getAllSync<Capture>(
-    'SELECT * FROM captures ORDER BY captured_at DESC, id DESC LIMIT ? OFFSET ?', limit, offset
+    'SELECT * FROM captures WHERE member=? ORDER BY captured_at DESC, id DESC LIMIT ? OFFSET ?',member,limit,offset
   );
 }
 

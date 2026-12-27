@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, AppState, BackHandler, Linking, Pressable, StyleSheet, Text, View,
+  ActivityIndicator, Alert, AppState, BackHandler, Image, Linking, Pressable, StyleSheet, Text, View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -11,10 +11,10 @@ import { StatusBar } from 'expo-status-bar';
 import { File } from 'expo-file-system';
 import { SQLiteProvider, useSQLiteContext, type SQLiteDatabase } from 'expo-sqlite';
 import { releaseCapture } from 'react-native-view-shot';
-import { currentTemplate, formatStamp, initialize } from './database';
-import { storeMedia, supportsVideo, type Frame } from './media';
+import { currentTemplate, formatStamp, initialize, flowLabel, lastFlow, rememberFlow, type Flow } from './database';
+import { acceptMedia, discardDraft, prepareMedia, type Draft, supportsVideo, type Frame } from './media';
 import { Composer, Watermark, type RenderJob } from './Watermark';
-import { Album, Editor, gold, Icon } from './Panels';
+import { Album, Editor, Movie, gold, Icon } from './Panels';
 import { LensControls } from './LensControls';
 import { useCloud } from './cloud';
 import { CloudPanel } from './CloudPanel';
@@ -52,6 +52,10 @@ function CameraScreen() {
   const [template, setTemplate] = useState(() => currentTemplate(db));
   const [page, setPage] = useState<'camera' | 'album' | 'editor' | 'cloud'>('camera');
   const cloud = useCloud(db);
+  const [movement,setMovement]=useState<Flow>(()=>lastFlow(db));
+  const [draft,setDraft]=useState<Draft>();
+  const [committing,setCommitting]=useState(false);
+  const [toast,setToast]=useState('');
   const [zoom, setZoom] = useState(0);
   const [permission, askCamera, refresh] = useCameraPermissions();
   const [microphone, askMic] = useMicrophonePermissions();
@@ -77,13 +81,13 @@ function CameraScreen() {
       if (state === 'background' && recording) camera.current?.stopRecording();
     });
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (locked) return true;
+      if (locked || draft) return true;
       if (page === 'camera') return false;
       setPage('camera');
       return true;
     });
     return () => { changing.remove(); back.remove(); };
-  }, [page, locked, recording, refresh]);
+  }, [page, locked, recording, refresh, draft]);
 
   useEffect(() => {
     if (page !== 'camera') return;
@@ -128,7 +132,7 @@ function CameraScreen() {
       }
       if (device !== camera.current) return;
       const time = Date.now();
-      const current = { template, capturedAt: time, stamp: formatStamp(time) };
+      const current = { template, movement, operator:cloud.operator,member:cloud.member, capturedAt: time, stamp: formatStamp(time) };
       setFrame(current);
       let picture: CameraCapturedPicture | undefined;
       if (video) {
@@ -146,10 +150,9 @@ function CameraScreen() {
       snapshot = await new Promise<string>((resolve, reject) =>
         setJob({ frame: current, picture, resolve, reject }));
       setJob(undefined);
-      await storeMedia(db, current, snapshot, video ? source : undefined);
-      setSaved(Date.now());
-      cloud.added();
-      // The camera source is a temporary cache file. The watermarked copy is now durable.
+      const preview=await prepareMedia(current,snapshot,video?source:undefined);
+      setReady(false);setZoom(0);setDraft(preview);
+      // The draft already contains the watermark. Retakes never reach the queue.
       try { new File(source).delete(); } catch { /* The OS may already have cleared it. */ }
     } catch (error) {
       if (__DEV__) console.error(error);
@@ -163,17 +166,46 @@ function CameraScreen() {
     }
   }
 
+  async function decide(action:'retake'|'upload'|'local'){
+    if(!draft||busy.current)return;
+    busy.current=true;setCommitting(true);
+    try {
+      if(action!=='retake'){
+        await acceptMedia(db,draft,action==='upload');
+        setSaved(Date.now());setToast(action==='upload'?'已加入上传队列':'已保存到本机相册');
+      }
+      discardDraft(draft);setDraft(undefined);
+      if(action!=='retake')cloud.added(action==='upload');
+    } catch {Alert.alert('未能保存','请检查手机存储空间，预览仍然保留。');}
+    finally {busy.current=false;setCommitting(false);}
+  }
   const close = () => setPage('camera');
-  if (page === 'cloud') return <CloudPanel cloud={cloud} close={close} />;
+  if(!cloud.loaded)return <View style={s.center}><ActivityIndicator color={gold}/></View>;
+  if(draft) return <View style={{flex:1}}>
+    <View style={[s.top,{justifyContent:'space-between'}]}>
+      <Text style={s.label}>{flowLabel(draft.item.movement)} · {draft.item.kind==='photo'?'照片':'视频'}预览</Text>
+      <Text style={s.small}>尚未上传</Text>
+    </View>
+    <View style={s.finder}>
+      {draft.item.kind==='photo'?<Image source={{uri:draft.file.uri}} resizeMode="contain" style={{flex:1}}/>:<Movie uri={draft.file.uri}/>}
+    </View>
+    <Text style={[s.small,{textAlign:'center',marginTop:12}]}>{draft.item.operator}  ·  {draft.item.stamp}</Text>
+    <View style={{flexDirection:'row',gap:14,padding:16}}>
+      <Pressable style={[s.button,{flex:1,backgroundColor:'#293237'}]} disabled={committing} onPress={()=>void decide('retake')}><Text style={s.label}>重拍</Text></Pressable>
+      <Pressable style={[s.button,{flex:1}]} disabled={committing} onPress={()=>void decide('upload')}><Text style={[s.label,s.dark]}>{committing?'处理中…':'上传'}</Text></Pressable>
+    </View>
+    {!cloud.member&&<Pressable disabled={committing} style={{paddingBottom:14}} onPress={()=>void decide('local')}><Text style={[s.small,{textAlign:'center'}]}>仅存本机</Text></Pressable>}
+  </View>;
+  if (page === 'cloud'|| !cloud.operator) return <CloudPanel cloud={cloud} close={close} />;
   if (page === 'editor') return <Editor initial={template} close={close}
     apply={value => { setTemplate(value); close(); }} />;
-  if (page === 'album') return <Album close={close} />;
+  if (page === 'album') return <Album member={cloud.member} close={close} />;
 
   return <>
     <View style={s.top}>
       <View style={s.brand}><View style={s.sun} /><Text style={s.wordmark}>SUNWARD</Text></View>
-      <Pressable accessibilityLabel="私人云相册" hitSlop={8} disabled={locked} onPress={() => open('cloud')}>
-        <Text style={[s.small, cloud.enabled && s.active]}>云相册{cloud.summary.pending ? ' · '+cloud.summary.pending : ''}</Text>
+      <Pressable accessibilityLabel="上传管理" hitSlop={8} disabled={locked} onPress={() => open('cloud')}>
+        <Text style={[s.small, cloud.enabled && s.active]}>上传{cloud.summary.pending ? ' · '+cloud.summary.pending : ''}</Text>
       </Pressable>
       <Pressable disabled={locked || facing === 'front'} hitSlop={10} onPress={() => setFlash(!flash)}>
         <Text style={[s.small, flash && s.active]}>{video ? '补光' : '闪光'}  {flash ? '开' : '关'}</Text>
@@ -191,14 +223,14 @@ function CameraScreen() {
           onCameraReady={() => setReady(true)}
           onMountError={() => { setReady(false); Alert.alert('相机不可用', '请确认其他应用已释放相机。'); }} />
         <View style={s.bottom} pointerEvents="none">
-          <Watermark frame={frame ?? { template, capturedAt: now, stamp: formatStamp(now) }} />
+          <Watermark frame={frame ?? { template, movement,operator:cloud.operator,capturedAt: now, stamp: formatStamp(now) }} />
         </View>
         <LensControls key={facing + mode} camera={camera} ready={ready} onZoom={setZoom} />
         {recording && <Text style={s.rec}>●  {seconds} / 60 秒</Text>}
-        {!locked && now - saved < 1800 && <Text style={s.toast}>已保存到本机相册</Text>}
+        {!locked && now - saved < 1800 && <Text style={s.toast}>{toast}</Text>}
       </> : <View style={s.center}>
         <Text style={s.label}>Sunward 水印相机</Text>
-        <Text style={s.help}>开启相机后即可拍摄。作品默认仅保存在此设备的应用内。</Text>
+        <Text style={s.help}>先选入库或出库。拍完可预览，确认后再上传。</Text>
         {permission && <Pressable style={s.button} onPress={() =>
           permission.canAskAgain ? void askCamera() : void Linking.openSettings()}>
           <Text style={s.dark}>{permission.canAskAgain ? '开启相机' : '去设置开启相机'}</Text>
@@ -206,6 +238,11 @@ function CameraScreen() {
       </View>}
     </View>
     <View style={s.modes}>
+      {(['in','out'] as Flow[]).map(value=><Pressable key={value} disabled={locked}
+        onPress={()=>{rememberFlow(db,value);setMovement(value);}}
+        style={{paddingVertical:9,paddingHorizontal:14,borderRadius:17,backgroundColor:value===movement?gold:'#263136'}}>
+        <Text style={[s.small,value===movement&&s.dark]}>{flowLabel(value)}</Text>
+      </Pressable>)}
       <Pressable hitSlop={10} disabled={locked} onPress={() => changeMode('picture')}>
         <Text style={[s.small, !video && s.active]}>照片</Text>
       </Pressable>
@@ -229,7 +266,7 @@ function CameraScreen() {
     {job && <Composer job={job} />}
     {status === 'saving' && <View style={[StyleSheet.absoluteFill, s.center, { backgroundColor: '#101416DE' }]}>
       <ActivityIndicator size="large" color={gold} />
-      <Text style={s.label}>{video ? '正在合成视频，请保持应用在前台' : '正在保存照片'}</Text>
+      <Text style={s.label}>{video ? '正在合成视频，请保持应用在前台' : '正在生成预览'}</Text>
     </View>}
   </>;
 }
@@ -249,7 +286,7 @@ const s = StyleSheet.create({
   button: { backgroundColor: gold, paddingVertical: 14, paddingHorizontal: 24, borderRadius: 24 },
   small: { color: '#D1D6D9', fontSize: 14, fontWeight: '500' },
   active: { color: gold, fontWeight: '800' },
-  modes: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', height: 56, gap: 44 },
+  modes: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', height: 64, gap: 19 },
   controls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly', paddingBottom: 22 },
   side: { width: 66, alignItems: 'center', gap: 7, paddingVertical: 6 },
   ring: { width: 78, height: 78, borderRadius: 40, borderWidth: 3, borderColor: 'white',

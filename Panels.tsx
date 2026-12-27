@@ -7,7 +7,7 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import Svg, { Path } from 'react-native-svg';
 import {
-  formatStamp, history, saveTemplate, templates, type Template, type Capture,
+  flowLabel, formatStamp, history, saveTemplate, templates, type Template, type Capture,
 } from './database';
 import { mediaFile, shareCapture } from './media';
 import { Watermark } from './Watermark';
@@ -65,14 +65,14 @@ export function Editor({ initial, close, apply }: {
   </KeyboardAvoidingView>;
 }
 
-function Movie({ uri }: { uri: string }) {
+export function Movie({ uri }: { uri: string }) {
   const player = useVideoPlayer(uri);
   return <VideoView style={s.full} player={player} contentFit="contain" nativeControls />;
 }
 
-export function Album({ close }: { close: () => void }) {
+export function Album({ close, member }: { close: () => void; member:string }) {
   const db = useSQLiteContext();
-  const [items, setItems] = useState(() => history(db));
+  const [items, setItems] = useState(() => history(db,0,30,member));
   const [selected, setSelected] = useState<Capture>();
   if (selected) {
     const uri = mediaFile(selected.filename).uri;
@@ -93,7 +93,7 @@ export function Album({ close }: { close: () => void }) {
       ListEmptyComponent={<Text style={s.hint}>还没有作品。拍摄的照片和视频会保存在这里。</Text>}
       ListFooterComponent={items.length > 0 && items.length % 30 === 0 ?
         <Pressable style={s.chip} onPress={() => {
-          const next = history(db, items.length);
+          const next = history(db, items.length,30,member);
           if (next.length) setItems([...items, ...next]);
           else Alert.alert('已显示全部作品');
         }}><Text style={s.hint}>加载更多</Text></Pressable> : undefined}
@@ -105,7 +105,7 @@ export function Album({ close }: { close: () => void }) {
           ? <Image source={{ uri: mediaFile(item.filename).uri }} style={s.thumb} />
           : <View style={s.thumb}><Icon name="play" /></View>}
         <View style={s.full}>
-          <Text numberOfLines={1} style={s.title}>{item.title}</Text>
+          <Text numberOfLines={1} style={s.title}>{flowLabel(item.movement)} · {item.operator || item.title}</Text>
           <Text style={s.hint}>{item.kind === 'photo' ? '照片' : '视频'}  ·  {item.stamp}</Text>
         </View>
       </Pressable>} />

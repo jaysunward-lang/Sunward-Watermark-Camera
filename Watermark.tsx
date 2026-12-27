@@ -2,14 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { captureRef, releaseCapture } from 'react-native-view-shot';
 import type { CameraCapturedPicture } from 'expo-camera';
+import { flowLabel } from './database';
 import type { Frame } from './media';
 
 export function Watermark({ frame }: { frame: Frame }) {
   return (
     <View style={styles.area} pointerEvents="none">
       <View style={styles.plate}>
-        <Text allowFontScaling={false} style={styles.title}>{frame.template.title}</Text>
+        <Text allowFontScaling={false} style={styles.title}>{frame.movement ? flowLabel(frame.movement)+'  ·  ' : ''}{frame.template.title}</Text>
         <Text allowFontScaling={false} style={styles.time}>{frame.stamp}</Text>
+        {!!frame.operator && <Text allowFontScaling={false} style={styles.note}>{frame.operator}</Text>}
         {!!frame.template.note && <Text allowFontScaling={false} style={styles.note}>{frame.template.note}</Text>}
       </View>
     </View>

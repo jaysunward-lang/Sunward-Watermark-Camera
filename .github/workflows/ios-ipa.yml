@@ -19,6 +19,7 @@ jobs:
     runs-on: ${{ inputs.host == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 50
     env:
+      EXPO_PUBLIC_TEAM_URL: ${{ vars.EXPO_PUBLIC_TEAM_URL }}
       EXPO_PUBLIC_GALLERY_URL: ${{ vars.EXPO_PUBLIC_GALLERY_URL }}
       EXPO_NO_TELEMETRY: '1'
       COCOAPODS_DISABLE_STATS: 'true'

@@ -1,7 +1,7 @@
 import { requireOptionalNativeModule, uuid } from 'expo';
 import { Directory, File, Paths } from 'expo-file-system';
 import { shareAsync } from 'expo-sharing';
-import { addCapture, type Connection, type Capture, type Template } from './database';
+import { addCapture, type Connection, type Capture, type Template, type Flow } from './database';
 
 // Expo Go doesn't include this native module. Keep photos and the database usable there.
 const renderer = requireOptionalNativeModule<{
@@ -11,14 +11,16 @@ export const supportsVideo = !!renderer;
 const folder = new Directory(Paths.document, 'captures');
 export const mediaFile = (name: string) => new File(folder, name);
 
-export type Frame = { template: Template; capturedAt: number; stamp: string };
+export type Frame = { template: Template; capturedAt: number; stamp: string; movement?: Flow; operator?: string; member?: string };
 
-export async function storeMedia(
-  db: Connection, frame: Frame, image: string, sourceVideo?: string
+export type Draft = { file: File; item: Omit<Capture, "id"> };
+
+export async function prepareMedia(
+  frame: Frame, image: string, sourceVideo?: string
 ) {
-  folder.create({ idempotent: true });
+  // Drafts stay in disposable cache until a decision is made.
   const filename = uuid.v4() + (sourceVideo ? '.mp4' : '.jpg');
-  const file = mediaFile(filename);
+  const file = new File(Paths.cache, filename);
   try {
     if (sourceVideo) {
       if (!renderer) throw new Error('视频水印需要安装原生版。');
@@ -30,16 +32,28 @@ export async function storeMedia(
     }
     if (!file.exists || !file.size) throw new Error('未生成有效文件，请检查存储空间。');
     const { template, stamp, capturedAt } = frame;
-    addCapture(db, {
+    return {file, item:{ movement:frame.movement ?? "",operator:frame.operator ?? "",member:frame.member ?? "",
       filename, kind: sourceVideo ? 'video' : 'photo',
       title: template.title, note: template.note, template_id: template.id,
       stamp, captured_at: capturedAt,
-    });
+    }} satisfies Draft;
   } catch (error) {
     // Don't accumulate half-written exports when rendering or indexing fails.
     if (file.exists) file.delete();
     throw error;
   }
+}
+
+export async function acceptMedia(db:Connection, draft:Draft, upload:boolean) {
+  folder.create({idempotent:true});
+  const dest=mediaFile(draft.item.filename);
+  await draft.file.copy(dest);
+  try { addCapture(db,draft.item,upload); }
+  catch(e) { if(dest.exists) dest.delete(); throw e; }
+}
+
+export function discardDraft(draft:Draft) {
+  try { if(draft.file.exists)draft.file.delete(); } catch { /* disposable cache */ }
 }
 
 export async function shareCapture(item: Capture) {

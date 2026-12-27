@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { connect } from './sqlite-node.mjs';
 import {
-  initialize, currentTemplate, templates, saveTemplate, addCapture, history, formatStamp,
+  initialize, lastFlow, rememberFlow, currentTemplate, templates, saveTemplate, addCapture, history, formatStamp,
   autoUpload, setAutoUpload, queueHistory, uploadSummary, nextUpload, uploadSuccess, uploadFailure, retryUploads,
 } from './database.ts';
 
@@ -83,19 +83,19 @@ test('模板更新的第二条语句出错时，事务全部回滚', (t) => {
 
 test('拒绝覆盖版本较新的数据库', (t) => {
   fixture(t)((db) => {
-    db.execSync('PRAGMA user_version = 3');
+    db.execSync('PRAGMA user_version = 4');
     assert.throws(() => initialize(db), /版本较新/);
-    assert.equal(db.getFirstSync('PRAGMA user_version').user_version, 3);
+    assert.equal(db.getFirstSync('PRAGMA user_version').user_version, 4);
   });
 });
 
-test('自动上传只处理配对后的作品，失败可续传，补传不重复', (t) => {
+test('确认上传后失败可续传，补传不重复', (t) => {
   const reopen = fixture(t);
   reopen(db => {
     addCapture(db, photo);
     assert.equal(autoUpload(db), false);
     setAutoUpload(db, true);
-    const id=addCapture(db, {...photo,kind:'video',filename:'v.mp4'});
+    const id=addCapture(db, {...photo,kind:'video',filename:'v.mp4'},true);
     assert.equal(nextUpload(db,1).id,id);
     uploadFailure(db,id,5000,'断网');
     assert.equal(nextUpload(db,3000),null);
@@ -122,12 +122,55 @@ test('从现有版本升级保留旧照片，且未经配对不入队', (t) => {
   const run = fixture(t);
   run(db => {
     addCapture(db,photo);
-    db.execSync('DROP TRIGGER queue_capture; DROP TABLE upload_queue; ALTER TABLE settings DROP COLUMN auto_upload; PRAGMA user_version=1;');
+    db.execSync('DROP INDEX member_captures; ALTER TABLE captures DROP COLUMN movement; ALTER TABLE captures DROP COLUMN operator; ALTER TABLE captures DROP COLUMN member; ALTER TABLE settings DROP COLUMN movement; DROP TABLE upload_queue; ALTER TABLE settings DROP COLUMN auto_upload; PRAGMA user_version=1;');
   });
   run(db => {
     assert.equal(history(db)[0].filename,photo.filename);
     assert.equal(uploadSummary(db).pending,0);
     assert.equal(autoUpload(db),false);
-    assert.equal(db.getFirstSync('PRAGMA user_version').user_version,2);
+    assert.equal(db.getFirstSync('PRAGMA user_version').user_version,3);
+  });
+});
+
+test('旧版自动开关无法让未确认作品入队，员工互相隔离，重启保留出库',t=>{
+  const run=fixture(t);
+  run(db=>{
+    assert.equal(lastFlow(db),'in');
+    rememberFlow(db,'out');
+    setAutoUpload(db,true);
+    addCapture(db,photo);
+    assert.equal(nextUpload(db,10),null);
+    assert.throws(()=>addCapture(db,{...photo,filename:'bad.jpg',movement:'wrong'},true));
+    addCapture(db,{...photo,filename:'team.jpg',member:'staff1',operator:'小张',movement:'out'},true);
+    assert.equal(nextUpload(db,10,'staff2'),null);
+    assert.equal(history(db).length,1);
+    assert.equal(uploadSummary(db).pending,0);
+    assert.equal(uploadSummary(db,'staff1').pending,1);
+  });
+  run(db=>{
+    assert.equal(lastFlow(db),'out');
+    assert.equal(nextUpload(db,10,'staff1').operator,'小张');
+    assert.equal(history(db,0,30,'staff1')[0].movement,'out');
+    assert.equal(nextUpload(db,10),null);
+  });
+});
+test('从 0.2.0 升级保留待传任务，移除自动入队触发器', t=>{
+  const run=fixture(t);
+  run(db=>{
+    setAutoUpload(db,true);
+    addCapture(db,photo,true);
+    db.execSync(`DROP INDEX member_captures; ALTER TABLE captures DROP COLUMN movement;
+      ALTER TABLE captures DROP COLUMN operator; ALTER TABLE captures DROP COLUMN member;
+      ALTER TABLE settings DROP COLUMN movement;
+      CREATE TRIGGER queue_capture AFTER INSERT ON captures
+        WHEN (SELECT auto_upload FROM settings WHERE id=1) = 1
+        BEGIN INSERT INTO upload_queue(capture_id) VALUES(NEW.id); END;
+      PRAGMA user_version=2;`);
+  });
+  run(db=>{
+    addCapture(db,{...photo,filename:'private.jpg'});
+    assert.equal(uploadSummary(db).pending,1);
+    assert.equal(nextUpload(db,1).movement,'');
+    assert.equal(history(db).length,2);
   });
 });
