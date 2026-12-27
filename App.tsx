@@ -75,6 +75,12 @@ function CameraScreen() {
   const recording = status === 'recording';
   const locked = status !== 'idle';
 
+  useEffect(()=>{
+    if(cloud.completed){
+      setSaved(cloud.completed);
+      setToast(cloud.summary.pending?'上传成功，还剩 '+cloud.summary.pending+' 项':'已上传到网站相册');
+    }
+  },[cloud.completed]);
   useEffect(() => {
     const changing = AppState.addEventListener('change', state => {
       if (state === 'active') void refresh();
@@ -104,7 +110,7 @@ function CameraScreen() {
   function changeMode(next: CameraMode) {
     if (mode === next) return;
     if (next === 'video' && !supportsVideo) {
-      Alert.alert('需要安装原生版', '当前运行环境没有视频水印组件。请安装 Sunward 原生版后再录制。');
+      Alert.alert('需要安装原生版', '当前运行环境没有视频水印组件。请安装 Sunward记事本原生版后再录制。');
       return;
     }
     setReady(false);
@@ -172,7 +178,7 @@ function CameraScreen() {
     try {
       if(action!=='retake'){
         await acceptMedia(db,draft,action==='upload');
-        setSaved(Date.now());setToast(action==='upload'?'已加入上传队列':'已保存到本机相册');
+        setSaved(Date.now());setToast(action==='upload'?'已保存，正在等待上传':'已保存到本机相册');
       }
       discardDraft(draft);setDraft(undefined);
       if(action!=='retake')cloud.added(action==='upload');
@@ -203,7 +209,7 @@ function CameraScreen() {
 
   return <>
     <View style={s.top}>
-      <View style={s.brand}><View style={s.sun} /><Text style={s.wordmark}>SUNWARD</Text></View>
+      <View style={s.brand}><View style={s.sun} /><Text numberOfLines={1} adjustsFontSizeToFit style={s.wordmark}>Sunward记事本</Text></View>
       <Pressable accessibilityLabel="上传管理" hitSlop={8} disabled={locked} onPress={() => open('cloud')}>
         <Text style={[s.small, cloud.enabled && s.active]}>上传{cloud.summary.pending ? ' · '+cloud.summary.pending : ''}</Text>
       </Pressable>
@@ -227,9 +233,9 @@ function CameraScreen() {
         </View>
         <LensControls key={facing + mode} camera={camera} ready={ready} onZoom={setZoom} />
         {recording && <Text style={s.rec}>●  {seconds} / 60 秒</Text>}
-        {!locked && now - saved < 1800 && <Text style={s.toast}>{toast}</Text>}
+        {!locked && now - saved < 2600 && <Text style={s.toast}>{toast}</Text>}
       </> : <View style={s.center}>
-        <Text style={s.label}>Sunward 水印相机</Text>
+        <Text style={s.label}>Sunward记事本</Text>
         <Text style={s.help}>先选入库或出库。拍完可预览，确认后再上传。</Text>
         {permission && <Pressable style={s.button} onPress={() =>
           permission.canAskAgain ? void askCamera() : void Linking.openSettings()}>
@@ -275,7 +281,7 @@ const s = StyleSheet.create({
   page: { flex: 1, backgroundColor: '#101416' },
   top: { height: 58, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 16 },
   brand: { flexDirection: 'row', alignItems: 'center', flex: 1, gap: 9 },
-  wordmark: { color: '#FFF', fontWeight: '900', fontSize: 16, letterSpacing: 1.5 },
+  wordmark: { color: '#FFF', fontWeight: '900', fontSize: 16, letterSpacing: 0.1, flexShrink:1 },
   sun: { width: 17, height: 17, borderRadius: 9, backgroundColor: gold },
   finder: { flex: 1, overflow: 'hidden', backgroundColor: '#1B2226', borderRadius: 20 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 16, paddingHorizontal: 32 },

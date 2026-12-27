@@ -31,7 +31,7 @@ async function request(key: string, suffix = '', body?: string | Uint8Array<Arra
       },
       body
     });
-    if ([401,403].includes(res.status)) throw new SyncError(staff?'邀请码无效、已使用或权限已停用':'请重新扫描管理端配对码');
+    if ([401,403].includes(res.status)) throw new SyncError(staff?'邀请码无效、已使用或权限已停用':'请重新扫描已有配对码');
     if (res.status === 413) throw new SyncError('文件过大，请保留本机作品');
     if (!res.ok) throw new SyncError('相册服务暂不可用（' + res.status + '）');
     const data = await res.json() as Reply;
@@ -81,6 +81,7 @@ async function loadIdentity():Promise<Identity|undefined>{
 }
 
 export function useCloud(db: Connection) {
+  const [completed,setCompleted]=useState(0);
   const [loaded,setLoaded]=useState(false);
   const [identity,setIdentity]=useState<Identity>();
   const [enabled, setEnabled] = useState(() => autoUpload(db));
@@ -103,6 +104,7 @@ export function useCloud(db: Connection) {
         try {
           if (!await upload(row, identity.key, active, n => setStatus('正在上传 ' + n + '%'))) break;
           uploadSuccess(db, row.id, Date.now());
+          setCompleted(Date.now());
           setStatus('');
         } catch (e) {
           if (!active()) break;
@@ -144,7 +146,7 @@ export function useCloud(db: Connection) {
     let account: Identity;
     if(code!==undefined){
       const clean=code.replace(/[\s-]/g,'').toUpperCase();
-      if(!/^[A-Z2-9]{12}$/.test(clean))throw Error('请输入 12 位员工邀请码');
+      if(!/^[A-Z2-9]{12}$/.test(clean))throw Error('请输入 12 位邀请码');
       const data=await request('sw3.', '',JSON.stringify({operator,code:clean}),true);
       if (!data.token?.startsWith('sw3.')||!data.member||data.operator!==operator) throw Error('登记未完成，请重新获取邀请码');
       account={member:data.member,operator,key:data.token};
@@ -160,10 +162,15 @@ export function useCloud(db: Connection) {
     setAutoUpload(db,true);setEnabled(true);
   }
   return {
-    loaded, enabled, member, operator:identity?.operator||'', paired:!!identity, summary, status, connect, toggle,
+    completed,loaded, enabled, member, operator:identity?.operator||'', paired:!!identity, summary, status, connect, toggle,
     added(send:boolean) {refresh();if(send)toggle(true);},
     syncOld() { if(!member){queueHistory(db);retryUploads(db);refresh();toggle(true);} },
     retry() { retryUploads(db);refresh();toggle(true); },
+    async requestDeletion(){
+      if(!identity?.member)throw Error('请联系相册管理员');
+      await request(identity.key,'?action=erase',JSON.stringify({action:'erase'}));
+      toggle(false);
+    },
     async unpair() {toggle(false);await SecureStore.deleteItemAsync(KEY);setIdentity(undefined);}
   };
 }
