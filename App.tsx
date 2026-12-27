@@ -15,6 +15,9 @@ import { currentTemplate, formatStamp, initialize } from './database';
 import { storeMedia, supportsVideo, type Frame } from './media';
 import { Composer, Watermark, type RenderJob } from './Watermark';
 import { Album, Editor, gold, Icon } from './Panels';
+import { LensControls } from './LensControls';
+import { useCloud } from './cloud';
+import { CloudPanel } from './CloudPanel';
 
 const init = async (db: SQLiteDatabase) => initialize(db);
 
@@ -47,7 +50,9 @@ export default function App() {
 function CameraScreen() {
   const db = useSQLiteContext();
   const [template, setTemplate] = useState(() => currentTemplate(db));
-  const [page, setPage] = useState<'camera' | 'album' | 'editor'>('camera');
+  const [page, setPage] = useState<'camera' | 'album' | 'editor' | 'cloud'>('camera');
+  const cloud = useCloud(db);
+  const [zoom, setZoom] = useState(0);
   const [permission, askCamera, refresh] = useCameraPermissions();
   const [microphone, askMic] = useMicrophonePermissions();
   const camera = useRef<CameraView>(null);
@@ -87,8 +92,9 @@ function CameraScreen() {
     return () => clearInterval(timer);
   }, [page]);
 
-  function open(page: 'editor' | 'album') {
+  function open(page: 'editor' | 'album' | 'cloud') {
     setReady(false);
+    setZoom(0);
     setPage(page);
   }
   function changeMode(next: CameraMode) {
@@ -99,6 +105,7 @@ function CameraScreen() {
     }
     setReady(false);
     setFlash(false);
+    setZoom(0);
     setMode(next);
   }
 
@@ -141,6 +148,7 @@ function CameraScreen() {
       setJob(undefined);
       await storeMedia(db, current, snapshot, video ? source : undefined);
       setSaved(Date.now());
+      cloud.added();
       // The camera source is a temporary cache file. The watermarked copy is now durable.
       try { new File(source).delete(); } catch { /* The OS may already have cleared it. */ }
     } catch (error) {
@@ -156,6 +164,7 @@ function CameraScreen() {
   }
 
   const close = () => setPage('camera');
+  if (page === 'cloud') return <CloudPanel cloud={cloud} close={close} />;
   if (page === 'editor') return <Editor initial={template} close={close}
     apply={value => { setTemplate(value); close(); }} />;
   if (page === 'album') return <Album close={close} />;
@@ -163,24 +172,28 @@ function CameraScreen() {
   return <>
     <View style={s.top}>
       <View style={s.brand}><View style={s.sun} /><Text style={s.wordmark}>SUNWARD</Text></View>
+      <Pressable accessibilityLabel="私人云相册" hitSlop={8} disabled={locked} onPress={() => open('cloud')}>
+        <Text style={[s.small, cloud.enabled && s.active]}>云相册{cloud.summary.pending ? ' · '+cloud.summary.pending : ''}</Text>
+      </Pressable>
       <Pressable disabled={locked || facing === 'front'} hitSlop={10} onPress={() => setFlash(!flash)}>
         <Text style={[s.small, flash && s.active]}>{video ? '补光' : '闪光'}  {flash ? '开' : '关'}</Text>
       </Pressable>
       <Pressable accessibilityLabel="翻转镜头" hitSlop={12} disabled={locked} onPress={() => {
-        setReady(false); setFlash(false); setFacing(facing === 'back' ? 'front' : 'back');
+        setReady(false); setZoom(0); setFlash(false); setFacing(facing === 'back' ? 'front' : 'back');
       }}><Icon name="flip" /></Pressable>
     </View>
     <View style={s.finder}>
       {permission?.granted ? <>
         <CameraView key={facing + mode} ref={camera} style={StyleSheet.absoluteFill}
-          facing={facing} mode={mode} flash={flash && !video ? 'on' : 'off'}
+          facing={facing} zoom={zoom} mode={mode} flash={flash && !video ? 'on' : 'off'}
           enableTorch={flash && video} videoQuality="720p"
           onRecordingProgress={event => setSeconds(Math.floor(event.duration))}
           onCameraReady={() => setReady(true)}
           onMountError={() => { setReady(false); Alert.alert('相机不可用', '请确认其他应用已释放相机。'); }} />
-        <View style={s.bottom}>
+        <View style={s.bottom} pointerEvents="none">
           <Watermark frame={frame ?? { template, capturedAt: now, stamp: formatStamp(now) }} />
         </View>
+        <LensControls key={facing + mode} camera={camera} ready={ready} onZoom={setZoom} />
         {recording && <Text style={s.rec}>●  {seconds} / 60 秒</Text>}
         {!locked && now - saved < 1800 && <Text style={s.toast}>已保存到本机相册</Text>}
       </> : <View style={s.center}>
@@ -223,7 +236,7 @@ function CameraScreen() {
 
 const s = StyleSheet.create({
   page: { flex: 1, backgroundColor: '#101416' },
-  top: { height: 58, paddingHorizontal: 22, flexDirection: 'row', alignItems: 'center', gap: 24 },
+  top: { height: 58, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 16 },
   brand: { flexDirection: 'row', alignItems: 'center', flex: 1, gap: 9 },
   wordmark: { color: '#FFF', fontWeight: '900', fontSize: 16, letterSpacing: 1.5 },
   sun: { width: 17, height: 17, borderRadius: 9, backgroundColor: gold },

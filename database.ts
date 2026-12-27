@@ -34,7 +34,7 @@ function transaction<T>(db: Connection, write: () => T): T {
 export function initialize(db: Connection) {
   db.execSync('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;');
   const version = db.getFirstSync<{ user_version: number }>('PRAGMA user_version')!.user_version;
-  if (version > 1) throw new Error('数据库版本较新，请升级应用后再打开。');
+  if (version > 2) throw new Error('数据库版本较新，请升级应用后再打开。');
   if (version === 0) transaction(db, () => db.execSync(`
     CREATE TABLE templates (
       id INTEGER PRIMARY KEY,
@@ -65,6 +65,50 @@ export function initialize(db: Connection) {
     CREATE INDEX captures_newest ON captures(captured_at DESC, id DESC);
     PRAGMA user_version = 1;
   `));
+  if (version < 2) transaction(db, () => db.execSync(`
+    ALTER TABLE settings ADD COLUMN auto_upload INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE upload_queue (
+      capture_id INTEGER PRIMARY KEY REFERENCES captures(id) ON DELETE CASCADE,
+      uploaded_at INTEGER,
+      retry_at INTEGER NOT NULL DEFAULT 0,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX upload_pending ON upload_queue(uploaded_at, retry_at, capture_id);
+    CREATE TRIGGER queue_capture AFTER INSERT ON captures
+      WHEN (SELECT auto_upload FROM settings WHERE id=1) = 1
+      BEGIN INSERT INTO upload_queue(capture_id) VALUES(NEW.id); END;
+    PRAGMA user_version = 2;
+  `));
+}
+
+export function autoUpload(db: Connection) {
+  return db.getFirstSync<{auto_upload:number}>('SELECT auto_upload FROM settings WHERE id=1')?.auto_upload === 1;
+}
+export function setAutoUpload(db: Connection, enabled: boolean) {
+  db.runSync('UPDATE settings SET auto_upload=? WHERE id=1', enabled ? 1 : 0);
+}
+export function queueHistory(db: Connection) {
+  db.execSync('INSERT OR IGNORE INTO upload_queue(capture_id) SELECT id FROM captures;');
+}
+export function uploadSummary(db: Connection) {
+  return db.getFirstSync<{total:number; pending:number; synced:number; failed:number}>(`
+    SELECT (SELECT count(*) FROM captures) total, count(*) - count(uploaded_at) pending,
+      count(uploaded_at) synced, count(NULLIF(last_error,'')) failed FROM upload_queue`)!;
+}
+export function nextUpload(db: Connection, now: number) {
+  return db.getFirstSync<Capture & {attempts:number}>(`
+    SELECT c.*, q.attempts FROM upload_queue q JOIN captures c ON c.id=q.capture_id
+    WHERE q.uploaded_at IS NULL AND q.retry_at <= ? ORDER BY q.retry_at, q.capture_id LIMIT 1`, now);
+}
+export function uploadSuccess(db: Connection, id: number, now: number) {
+  db.runSync("UPDATE upload_queue SET uploaded_at=?,last_error='' WHERE capture_id=?",now,id);
+}
+export function uploadFailure(db: Connection, id: number, after: number, reason: string) {
+  db.runSync('UPDATE upload_queue SET retry_at=?,attempts=attempts+1,last_error=? WHERE capture_id=? AND uploaded_at IS NULL',after,reason,id);
+}
+export function retryUploads(db: Connection) {
+  db.runSync("UPDATE upload_queue SET retry_at=0,attempts=0,last_error='' WHERE uploaded_at IS NULL");
 }
 
 export function templates(db: Connection) {

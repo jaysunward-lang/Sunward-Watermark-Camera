@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { connect } from './sqlite-node.mjs';
 import {
   initialize, currentTemplate, templates, saveTemplate, addCapture, history, formatStamp,
+  autoUpload, setAutoUpload, queueHistory, uploadSummary, nextUpload, uploadSuccess, uploadFailure, retryUploads,
 } from './database.ts';
 
 function fixture(t) {
@@ -82,12 +83,51 @@ test('模板更新的第二条语句出错时，事务全部回滚', (t) => {
 
 test('拒绝覆盖版本较新的数据库', (t) => {
   fixture(t)((db) => {
-    db.execSync('PRAGMA user_version = 2');
+    db.execSync('PRAGMA user_version = 3');
     assert.throws(() => initialize(db), /版本较新/);
-    assert.equal(db.getFirstSync('PRAGMA user_version').user_version, 2);
+    assert.equal(db.getFirstSync('PRAGMA user_version').user_version, 3);
+  });
+});
+
+test('自动上传只处理配对后的作品，失败可续传，补传不重复', (t) => {
+  const reopen = fixture(t);
+  reopen(db => {
+    addCapture(db, photo);
+    assert.equal(autoUpload(db), false);
+    setAutoUpload(db, true);
+    const id=addCapture(db, {...photo,kind:'video',filename:'v.mp4'});
+    assert.equal(nextUpload(db,1).id,id);
+    uploadFailure(db,id,5000,'断网');
+    assert.equal(nextUpload(db,3000),null);
+    assert.equal(uploadSummary(db).failed,1);
+  });
+  reopen(db => {
+    assert.ok(autoUpload(db));
+    retryUploads(db);
+    uploadSuccess(db,nextUpload(db,1).id,100);
+    queueHistory(db); queueHistory(db);
+    assert.deepEqual({...uploadSummary(db)}, {total:2,pending:1,synced:1,failed:0});
+    assert.equal(nextUpload(db,1).filename,photo.filename);
+    setAutoUpload(db,false);
+    addCapture(db,{...photo,filename:'private.jpg'});
+    assert.equal(uploadSummary(db).pending,1);
   });
 });
 
 test('按设备本地时间补齐日期和时分秒', () => {
   assert.equal(formatStamp(new Date(2026, 0, 2, 3, 4, 5).getTime()), '2026.01.02  03:04:05');
+});
+
+test('从现有版本升级保留旧照片，且未经配对不入队', (t) => {
+  const run = fixture(t);
+  run(db => {
+    addCapture(db,photo);
+    db.execSync('DROP TRIGGER queue_capture; DROP TABLE upload_queue; ALTER TABLE settings DROP COLUMN auto_upload; PRAGMA user_version=1;');
+  });
+  run(db => {
+    assert.equal(history(db)[0].filename,photo.filename);
+    assert.equal(uploadSummary(db).pending,0);
+    assert.equal(autoUpload(db),false);
+    assert.equal(db.getFirstSync('PRAGMA user_version').user_version,2);
+  });
 });
