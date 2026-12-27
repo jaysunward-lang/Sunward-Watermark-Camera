@@ -31,3 +31,11 @@ captures/
 *.jpeg
 *.mp4
 *.mov
+
+# Developer account and signing material
+*.pfx
+*.cer
+*.csr
+*.key
+*.certSigningRequest
+*.xcarchive/
