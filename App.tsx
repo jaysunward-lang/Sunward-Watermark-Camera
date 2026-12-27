@@ -54,10 +54,12 @@ function CameraScreen() {
   const cloud = useCloud(db);
   const [movement,setMovement]=useState<Flow>(()=>lastFlow(db));
   const [draft,setDraft]=useState<Draft>();
+  const currentDraft=useRef<Draft | undefined>(undefined);
   const [committing,setCommitting]=useState(false);
   const [toast,setToast]=useState('');
   const [zoom, setZoom] = useState(0);
   const [permission, askCamera, refresh] = useCameraPermissions();
+  const requestedCamera = useRef(false);
   const [microphone, askMic] = useMicrophonePermissions();
   const camera = useRef<CameraView>(null);
   const busy = useRef(false);
@@ -74,6 +76,13 @@ function CameraScreen() {
   const video = mode === 'video';
   const recording = status === 'recording';
   const locked = status !== 'idle';
+
+  useEffect(() => {
+    if (!cloud.loaded || !cloud.operator || page !== 'camera' || !permission ||
+        permission.status !== 'undetermined' || requestedCamera.current) return;
+    requestedCamera.current = true;
+    void askCamera().catch(() => { /* The manual camera permission control stays available. */ });
+  }, [cloud.loaded, cloud.operator, page, permission, askCamera]);
 
   useEffect(()=>{
     if(cloud.completed){
@@ -125,7 +134,7 @@ function CameraScreen() {
       device?.stopRecording();
       return;
     }
-    if (!device || !ready || busy.current) return;
+    if (!device || !ready || busy.current || !cloud.address) return;
     busy.current = true;
     let snapshot: string | undefined;
     let source: string | undefined;
@@ -138,7 +147,7 @@ function CameraScreen() {
       }
       if (device !== camera.current) return;
       const time = Date.now();
-      const current = { template, movement, operator:cloud.operator,member:cloud.member, capturedAt: time, stamp: formatStamp(time) };
+      const current = { template, address: cloud.address, movement, operator:cloud.operator,member:cloud.member, capturedAt: time, stamp: formatStamp(time) };
       setFrame(current);
       let picture: CameraCapturedPicture | undefined;
       if (video) {
@@ -157,13 +166,13 @@ function CameraScreen() {
         setJob({ frame: current, picture, resolve, reject }));
       setJob(undefined);
       const preview=await prepareMedia(current,snapshot,video?source:undefined);
+      currentDraft.current=preview;
       setReady(false);setZoom(0);setDraft(preview);
-      // The draft already contains the watermark. Retakes never reach the queue.
-      try { new File(source).delete(); } catch { /* The OS may already have cleared it. */ }
     } catch (error) {
       if (__DEV__) console.error(error);
       Alert.alert('未能保存作品', '请检查相机权限和剩余空间后重试。视频合成时请保持应用在前台。');
     } finally {
+      if(source)try { new File(source).delete(); } catch { /* Camera cache may have been cleared. */ }
       if (snapshot) releaseCapture(snapshot);
       setJob(undefined);
       setFrame(undefined);
@@ -172,16 +181,17 @@ function CameraScreen() {
     }
   }
 
-  async function decide(action:'retake'|'upload'|'local'){
-    if(!draft||busy.current)return;
+  async function decide(action:'undo'|'upload'|'local'){
+    if(!draft||currentDraft.current!==draft||busy.current)return;
     busy.current=true;setCommitting(true);
     try {
-      if(action!=='retake'){
+      if(action!=='undo'){
         await acceptMedia(db,draft,action==='upload');
         setSaved(Date.now());setToast(action==='upload'?'已保存，正在等待上传':'已保存到本机相册');
       }
+      currentDraft.current=undefined;
       discardDraft(draft);setDraft(undefined);
-      if(action!=='retake')cloud.added(action==='upload');
+      if(action!=='undo')cloud.added(action==='upload');
     } catch {Alert.alert('未能保存','请检查手机存储空间，预览仍然保留。');}
     finally {busy.current=false;setCommitting(false);}
   }
@@ -195,15 +205,26 @@ function CameraScreen() {
     <View style={s.finder}>
       {draft.item.kind==='photo'?<Image source={{uri:draft.file.uri}} resizeMode="contain" style={{flex:1}}/>:<Movie uri={draft.file.uri}/>}
     </View>
-    <Text style={[s.small,{textAlign:'center',marginTop:12}]}>{draft.item.operator}  ·  {draft.item.stamp}</Text>
-    <View style={{flexDirection:'row',gap:14,padding:16}}>
-      <Pressable style={[s.button,{flex:1,backgroundColor:'#293237'}]} disabled={committing} onPress={()=>void decide('retake')}><Text style={s.label}>重拍</Text></Pressable>
-      <Pressable style={[s.button,{flex:1}]} disabled={committing} onPress={()=>void decide('upload')}><Text style={[s.label,s.dark]}>{committing?'处理中…':'上传'}</Text></Pressable>
+    <View style={s.review}>
+      <Text style={s.reviewBy}>{draft.item.operator}  ·  {draft.item.stamp}</Text>
+      <Text style={s.reviewAddress}>{cloud.address}</Text>
+    </View>
+    <View style={{flexDirection:'row',gap:14,paddingHorizontal:16,paddingBottom:16}}>
+      <Pressable accessibilityRole="button" accessibilityHint="放弃本次拍摄并返回相机，不保存或上传" style={[s.button,{flex:1,backgroundColor:'#293237'}]} disabled={committing} onPress={()=>void decide('undo')}><Text style={s.label}>撤销</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityHint="将当前作品保存并上传到负责人相册" style={[s.button,{flex:1}]} disabled={committing} onPress={()=>void decide('upload')}><Text style={[s.label,s.dark]}>{committing?'处理中…':'上传'}</Text></Pressable>
     </View>
     {!cloud.member&&<Pressable disabled={committing} style={{paddingBottom:14}} onPress={()=>void decide('local')}><Text style={[s.small,{textAlign:'center'}]}>仅存本机</Text></Pressable>}
   </View>;
   if (page === 'cloud'|| !cloud.operator) return <CloudPanel cloud={cloud} close={close} />;
-  if (page === 'editor') return <Editor initial={template} close={close}
+  if (!cloud.address) return <View style={s.center}>
+    {!cloud.addressStatus && <ActivityIndicator color={gold}/>}
+    <Text style={s.help}>{cloud.addressStatus || '正在获取仓库地址…'}</Text>
+    {!!cloud.addressStatus && <>
+      <Pressable style={s.button} onPress={cloud.retryAddress}><Text style={s.dark}>重试</Text></Pressable>
+      <Pressable style={s.button} onPress={()=>open('cloud')}><Text style={s.dark}>上传管理</Text></Pressable>
+    </>}
+  </View>;
+  if (page === 'editor') return <Editor initial={template} address={cloud.address} close={close}
     apply={value => { setTemplate(value); close(); }} />;
   if (page === 'album') return <Album member={cloud.member} close={close} />;
 
@@ -229,7 +250,7 @@ function CameraScreen() {
           onCameraReady={() => setReady(true)}
           onMountError={() => { setReady(false); Alert.alert('相机不可用', '请确认其他应用已释放相机。'); }} />
         <View style={s.bottom} pointerEvents="none">
-          <Watermark frame={frame ?? { template, movement,operator:cloud.operator,capturedAt: now, stamp: formatStamp(now) }} />
+          <Watermark frame={frame ?? { template, address:cloud.address, movement,operator:cloud.operator,capturedAt: now, stamp: formatStamp(now) }} />
         </View>
         <LensControls key={facing + mode} camera={camera} ready={ready} onZoom={setZoom} />
         {recording && <Text style={s.rec}>●  {seconds} / 60 秒</Text>}
@@ -287,6 +308,9 @@ const s = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 16, paddingHorizontal: 32 },
   bottom: { position: 'absolute', bottom: 0, left: 0, right: 0 },
   label: { color: 'white', fontSize: 18, fontWeight: '600', textAlign: 'center' },
+  review: { alignItems:'center', paddingHorizontal:16, paddingVertical:14, gap:5 },
+  reviewBy: { color:'#FAFBFC', fontSize:14, fontWeight:'600', textAlign:'center' },
+  reviewAddress: { color:'#B7C1C6', fontSize:13, lineHeight:18, textAlign:'center' },
   help: { color: '#B7C1C6', fontSize: 15, lineHeight: 24, textAlign: 'center' },
   dark: { fontWeight: '700', color: '#1A1A1A' },
   button: { backgroundColor: gold, paddingVertical: 14, paddingHorizontal: 24, borderRadius: 24 },

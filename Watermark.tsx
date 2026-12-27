@@ -6,13 +6,15 @@ import { flowLabel } from './database';
 import type { Frame } from './media';
 
 export function Watermark({ frame }: { frame: Frame }) {
+  const split = frame.address.indexOf(', ');
+  const address = split > 0 ? frame.address.slice(0, split+1)+'\n'+frame.address.slice(split+2) : frame.address;
   return (
     <View style={styles.area} pointerEvents="none">
       <View style={styles.plate}>
         <Text allowFontScaling={false} style={styles.title}>{frame.movement ? flowLabel(frame.movement)+'  ·  ' : ''}{frame.template.title}</Text>
         <Text allowFontScaling={false} style={styles.time}>{frame.stamp}</Text>
-        {!!frame.operator && <Text allowFontScaling={false} style={styles.note}>{frame.operator}</Text>}
-        {!!frame.template.note && <Text allowFontScaling={false} style={styles.note}>{frame.template.note}</Text>}
+        {(!!frame.operator || !!frame.template.note) && <Text allowFontScaling={false} style={styles.note}>{[frame.operator,frame.template.note].filter(Boolean).join('  ·  ')}</Text>}
+        <Text allowFontScaling={false} style={styles.address}>{address}</Text>
       </View>
     </View>
   );
@@ -61,10 +63,12 @@ export function Composer({ job }: { job: RenderJob }) {
 const styles = StyleSheet.create({
   surface: { ...StyleSheet.absoluteFill, justifyContent: 'center' },
   bottom: { position: 'absolute', bottom: 0, right: 0, left: 0 },
-  area: { padding: 18, alignItems: 'flex-start' },
+  area: { padding: 14, alignItems: 'flex-start' },
   plate: { paddingVertical: 10, paddingHorizontal: 13, backgroundColor: 'rgba(12,17,21,0.68)',
     borderLeftColor: '#FFCB56', borderLeftWidth: 4, borderRadius: 4, gap: 3, maxWidth: '100%' },
   title: { color: '#FFCF66', fontSize: 18, fontWeight: '800', lineHeight: 23 },
   time: { color: '#fff', fontSize: 16, fontVariant: ['tabular-nums'], fontWeight: '600' },
-  note: { color: 'white', lineHeight: 19, fontSize: 14 },
+  note: { color: 'white', lineHeight: 18, fontSize: 14 },
+  address: { color: '#F1F4F5', fontSize: 13, lineHeight: 17, fontWeight: '500', paddingTop: 4,
+    marginTop: 2, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#FFFFFF64' },
 });

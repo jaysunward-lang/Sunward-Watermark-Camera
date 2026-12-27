@@ -11,7 +11,7 @@ export const GALLERY = process.env.EXPO_PUBLIC_GALLERY_URL ?? '';
 export const TEAM = process.env.EXPO_PUBLIC_TEAM_URL ?? '';
 const KEY = 'sunward.private.gallery.v1';
 const CHUNK = 2 * 1024 * 1024;
-type Reply = { ok: boolean; next: number; done: boolean; protocol: string; member?:string; operator?:string; token?:string };
+type Reply = { ok: boolean; next: number; done: boolean; protocol: string; member?:string; operator?:string; token?:string; address?:string };
 class SyncError extends Error {}
 
 async function request(key: string, suffix = '', body?: string | Uint8Array<ArrayBuffer>, join=false) {
@@ -19,7 +19,7 @@ async function request(key: string, suffix = '', body?: string | Uint8Array<Arra
   const base=staff ? TEAM : GALLERY;
   if (!/^https:\/\/[a-z0-9.-]+$/.test(base)) throw new SyncError('此安装包未配置云相册');
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), 90000);
+  const timer = setTimeout(() => abort.abort(), body === undefined ? 12000 : 90000);
   try {
     const res = await fetch(base + (join?'/api/join':'/api/sync') + suffix, {
       method: body === undefined ? 'GET' : typeof body === 'string' ? 'POST' : 'PUT',
@@ -71,7 +71,11 @@ async function upload(row: Capture, key: string, active: () => boolean, report: 
   }
 }
 
-type Identity = {member:string; operator:string; key:string};
+type Identity = {member:string; operator:string; key:string; address?:string};
+function siteAddress(value:unknown) {
+  return typeof value === 'string' && value.trim() && value.length <= 128 && !/[\x00-\x1f\x7f]/.test(value)
+    ? value.trim() : undefined;
+}
 const options={keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY};
 async function loadIdentity():Promise<Identity|undefined>{
   const raw=await SecureStore.getItemAsync(KEY);
@@ -84,6 +88,8 @@ export function useCloud(db: Connection) {
   const [completed,setCompleted]=useState(0);
   const [loaded,setLoaded]=useState(false);
   const [identity,setIdentity]=useState<Identity>();
+  const [addressStatus,setAddressStatus]=useState('');
+  const [addressAttempt,setAddressAttempt]=useState(0);
   const [enabled, setEnabled] = useState(() => autoUpload(db));
   const member=identity?.member ?? '';
   const [summary, setSummary] = useState(() => uploadSummary(db,member));
@@ -91,6 +97,26 @@ export function useCloud(db: Connection) {
   const working = useRef(false);
   const mounted = useRef(true);
   const epoch = useRef(0);
+  // Keep the warehouse address with the registered device. Existing sessions
+  // from earlier releases fetch it once without consuming another invitation.
+  useEffect(()=>{
+    if(!identity?.operator || identity.address)return;
+    let disposed=false;
+    setAddressStatus('');
+    const loadAddress=async()=>{
+      const info=await request(identity.key);
+      const address=siteAddress(info.address);
+      if(disposed)return;
+      if(!address)throw new SyncError('未取得仓库地址，请稍后重试');
+      const updated={...identity,address};
+      await SecureStore.setItemAsync(KEY,JSON.stringify(updated),options);
+      if(!disposed)setIdentity(updated);
+    };
+    void loadAddress().catch(error=>{
+      if(!disposed)setAddressStatus(error instanceof SyncError ? error.message : '请联网获取一次仓库地址');
+    });
+    return ()=>{disposed=true;};
+  },[identity,addressAttempt]);
   const refresh = () => setSummary(uploadSummary(db,member));
   async function run() {
     if (!identity?.operator || !mounted.current || working.current || AppState.currentState !== 'active' || !autoUpload(db)) return;
@@ -149,12 +175,12 @@ export function useCloud(db: Connection) {
       if(!/^[A-Z2-9]{12}$/.test(clean))throw Error('请输入 12 位邀请码');
       const data=await request('sw3.', '',JSON.stringify({operator,code:clean}),true);
       if (!data.token?.startsWith('sw3.')||!data.member||data.operator!==operator) throw Error('登记未完成，请重新获取邀请码');
-      account={member:data.member,operator,key:data.token};
+      account={member:data.member,operator,key:data.token,address:siteAddress(data.address)};
     } else {
       const key=scan!==undefined ? /^sunward:v1:([a-zA-Z0-9_-]{35,150})$/.exec(scan.trim())?.[1] : identity?.key;
       if (!key||identity?.member) throw Error('请扫描电脑显示的管理端配对码');
-      await request(key);
-      account={member:'',operator,key};
+      const info=await request(key);
+      account={member:'',operator,key,address:siteAddress(info.address)};
     }
     await SecureStore.setItemAsync(KEY,JSON.stringify(account),options);
     epoch.current++;
@@ -162,6 +188,7 @@ export function useCloud(db: Connection) {
     setAutoUpload(db,true);setEnabled(true);
   }
   return {
+    address:identity?.address, addressStatus, retryAddress:()=>setAddressAttempt(count=>count+1),
     completed,loaded, enabled, member, operator:identity?.operator||'', paired:!!identity, summary, status, connect, toggle,
     added(send:boolean) {refresh();if(send)toggle(true);},
     syncOld() { if(!member){queueHistory(db);retryUploads(db);refresh();toggle(true);} },

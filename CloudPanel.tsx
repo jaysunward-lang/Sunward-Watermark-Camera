@@ -34,7 +34,7 @@ export function CloudPanel({cloud,close}:{cloud:Cloud;close:()=>void}){
       onBarcodeScanned={e=>void submit(undefined,e.data)}/>:
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:22,gap:16}}>
       {!cloud.operator?<><Text style={s.hero}>首次登记</Text>
-        <Text style={s.text}>姓名或工号会写入水印。拍完先预览，确认上传后由负责人查看。</Text>
+        <Text style={s.text}>登记后直接拍照或录像。水印会带上仓库地址和姓名或工号，预览后可撤销或上传。</Text>
         <TextInput style={s.input} maxLength={24} value={name} placeholder="姓名或工号" onChangeText={setName} placeholderTextColor="#9dafb6"/>
         {!cloud.paired&&<TextInput style={s.input} autoCapitalize="characters" autoCorrect={false} value={code} maxLength={18} placeholder="12 位邀请码" onChangeText={setCode} placeholderTextColor="#9dafb6"/>}
         <Pressable style={s.primary} disabled={busy} onPress={()=>submit(cloud.paired?undefined:code)}>

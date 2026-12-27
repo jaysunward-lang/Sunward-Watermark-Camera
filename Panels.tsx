@@ -33,8 +33,8 @@ function Header({ label, close }: { label: string; close: () => void }) {
   </View>;
 }
 
-export function Editor({ initial, close, apply }: {
-  initial: Template; close: () => void; apply: (template: Template) => void;
+export function Editor({ initial, address, close, apply }: {
+  initial: Template; address: string; close: () => void; apply: (template: Template) => void;
 }) {
   const db = useSQLiteContext();
   const [options] = useState(() => templates(db));
@@ -47,7 +47,7 @@ export function Editor({ initial, close, apply }: {
   return <KeyboardAvoidingView style={s.full} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <Header label="水印设置" close={close} />
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
-      <View style={s.preview}><Watermark frame={{ template: draft, stamp: formatStamp(time), capturedAt: time }} /></View>
+      <View style={s.preview}><Watermark frame={{ template: draft, address, stamp: formatStamp(time), capturedAt: time }} /></View>
       <Text style={s.hint}>选择模板</Text>
       <View style={s.row}>{options.map((item, i) =>
         <Pressable key={item.id} style={[s.chip, item.id === draft.id && s.selected]} onPress={() => setDraft(item)}>
@@ -57,7 +57,7 @@ export function Editor({ initial, close, apply }: {
       <TextInput style={s.input} value={draft.title} maxLength={20} placeholder="公司、团队或项目名称"
         placeholderTextColor="#949B9F" onChangeText={title => setDraft({ ...draft, title })} />
       <Text style={s.hint}>备注（选填）</Text>
-      <TextInput style={s.input} value={draft.note} maxLength={36} placeholder="地点或工作内容"
+      <TextInput style={s.input} value={draft.note} maxLength={36} placeholder="工作内容或单号"
         placeholderTextColor="#949B9F" onChangeText={note => setDraft({ ...draft, note })} />
       <Pressable disabled={!draft.title.trim()} onPress={save}
         style={[s.action, !draft.title.trim() && { opacity: 0.4 }]}><Text style={s.actionText}>保存并使用</Text></Pressable>

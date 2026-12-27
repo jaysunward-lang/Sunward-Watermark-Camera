@@ -11,7 +11,7 @@ export const supportsVideo = !!renderer;
 const folder = new Directory(Paths.document, 'captures');
 export const mediaFile = (name: string) => new File(folder, name);
 
-export type Frame = { template: Template; capturedAt: number; stamp: string; movement?: Flow; operator?: string; member?: string };
+export type Frame = { template: Template; address: string; capturedAt: number; stamp: string; movement?: Flow; operator?: string; member?: string };
 
 export type Draft = { file: File; item: Omit<Capture, "id"> };
 
@@ -34,7 +34,8 @@ export async function prepareMedia(
     const { template, stamp, capturedAt } = frame;
     return {file, item:{ movement:frame.movement ?? "",operator:frame.operator ?? "",member:frame.member ?? "",
       filename, kind: sourceVideo ? 'video' : 'photo',
-      title: template.title, note: template.note, template_id: template.id,
+      // Preserve each capture's address in the searchable note without changing the user's template.
+      title: template.title, note: [template.note,frame.address].filter(Boolean).join(' · '), template_id: template.id,
       stamp, captured_at: capturedAt,
     }} satisfies Draft;
   } catch (error) {
