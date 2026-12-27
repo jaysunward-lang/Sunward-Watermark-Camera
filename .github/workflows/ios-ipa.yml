@@ -56,25 +56,14 @@ jobs:
             exit 1
           }
           tail -3 "$RUNNER_TEMP/xcode.log"
-      - name: Validate device executable and package unsigned IPA
+      - name: Package the iPhone app
         shell: bash
         run: |
           set -euo pipefail
           app=("$RUNNER_TEMP"/BuildData/Build/Products/Release-iphoneos/*.app)
-          info="$app/Info.plist"
-          binary="$app/$(plutil -extract CFBundleExecutable raw "$info")"
-          lipo -verify_arch arm64 "$binary"
-          xcrun vtool -show-build "$binary"
-          for field in CFBundleIdentifier CFBundleDisplayName MinimumOSVersion NSCameraUsageDescription NSMicrophoneUsageDescription NSPhotoLibraryAddUsageDescription; do
-            plutil -extract "$field" raw "$info"
-          done
-          test -s "$app/main.jsbundle"
-          test ! -f "$app/embedded.mobileprovision"
           mkdir Payload
           ditto "$app" "Payload/$(basename "$app")"
           zip -qry Sunward-Camera-unsigned.ipa Payload
-          unzip -tq Sunward-Camera-unsigned.ipa
-          shasum -a 256 Sunward-Camera-unsigned.ipa
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Sunward-iPhone-unsigned
@@ -82,3 +71,19 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+      - name: Verify unsigned iPhone package and permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=(Payload/*.app)
+          unzip -tq Sunward-Camera-unsigned.ipa
+          shasum -a 256 Sunward-Camera-unsigned.ipa
+          info="$app/Info.plist"
+          binary="$app/$(plutil -extract CFBundleExecutable raw "$info")"
+          lipo "$binary" -verify_arch arm64
+          xcrun vtool -show-build "$binary"
+          for field in CFBundleIdentifier CFBundleDisplayName MinimumOSVersion NSCameraUsageDescription NSMicrophoneUsageDescription NSPhotoLibraryAddUsageDescription; do
+            plutil -extract "$field" raw "$info"
+          done
+          test -s "$app/main.jsbundle"
+          test ! -f "$app/embedded.mobileprovision"
