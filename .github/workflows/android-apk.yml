@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
+      EXPO_PUBLIC_TEAM_URL: ${{ vars.EXPO_PUBLIC_TEAM_URL }}
       EXPO_PUBLIC_GALLERY_URL: ${{ vars.EXPO_PUBLIC_GALLERY_URL }}
       EXPO_NO_TELEMETRY: '1'
     steps:
