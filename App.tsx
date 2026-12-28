@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, AppState, BackHandler, Image, Linking, Pressable, StyleSheet, Text, View,
+  ActivityIndicator, Alert, AppState, BackHandler, Image, Linking, Platform, Pressable, StyleSheet, Text, View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -18,8 +18,13 @@ import { Album, Editor, Movie, gold, Icon } from './Panels';
 import { LensControls } from './LensControls';
 import { useCloud } from './cloud';
 import { CloudPanel } from './CloudPanel';
+import { CaptureError, startClip, watchPreview, type PreviewProbe, type RecordingPhase } from './capture';
 
 const init = async (db: SQLiteDatabase) => initialize(db);
+const checkPreview = Platform.OS === 'ios' && supportsVideo;
+function releaseSource(uri: string) {
+  try { new File(uri).delete(); } catch { /* Camera cache may have been cleared. */ }
+}
 
 class StartupBoundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
   state = { failed: false };
@@ -60,22 +65,69 @@ function CameraScreen() {
   const [zoom, setZoom] = useState(0);
   const [permission, askCamera, refresh] = useCameraPermissions();
   const requestedCamera = useRef(false);
-  const [microphone, askMic] = useMicrophonePermissions();
+  const [microphone, askMic, refreshMic] = useMicrophonePermissions();
   const camera = useRef<CameraView>(null);
   const busy = useRef(false);
   const [ready, setReady] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const [foreground, setForeground] = useState(AppState.currentState !== 'background');
+  const [restarting, setRestarting] = useState(false);
+  const clip = useRef<ReturnType<typeof startClip> | undefined>(undefined);
   const [mode, setMode] = useState<CameraMode>('picture');
   const [facing, setFacing] = useState<CameraType>('back');
   const [flash, setFlash] = useState(false);
   const [now, setNow] = useState(Date.now);
   const [frame, setFrame] = useState<Frame>();
   const [job, setJob] = useState<RenderJob>();
-  const [status, setStatus] = useState<'idle' | 'recording' | 'saving'>('idle');
+  const [status, setStatus] = useState<'idle' | 'permission' | RecordingPhase | 'saving'>('idle');
   const [seconds, setSeconds] = useState(0);
   const [saved, setSaved] = useState(0);
   const video = mode === 'video';
-  const recording = status === 'recording';
+  const recording = status === 'recording' || status === 'starting';
   const locked = status !== 'idle';
+  const inCamera = !!(cloud.loaded && cloud.operator && cloud.address && permission?.granted &&
+    page === 'camera' && !draft && !previewError && !restarting);
+
+  function resetPreview() {
+    setPreviewError('');
+    setReady(false);
+    setZoom(0);
+  }
+  function restartCamera() {
+    if (busy.current) return;
+    setRestarting(true);
+    setFlash(false);
+    resetPreview();
+  }
+  function failPreview(message: string) {
+    clip.current?.stop(true);
+    setReady(false);
+    setPreviewError(message);
+    setFlash(false);
+  }
+
+  useEffect(() => {
+    if (!inCamera || !foreground || ready) return;
+    if (!checkPreview) {
+      const timeout = setTimeout(() => failPreview('相机没有响应，请重新打开相机。'), 10000);
+      return () => clearTimeout(timeout);
+    }
+    return watchPreview(async () => {
+      const view = camera.current?._cameraRef.current as unknown as PreviewProbe | null;
+      if (!view) return 'session';
+      return view.sunwardPreviewStatus(video, facing === 'front');
+    }, error => {
+      if (error) failPreview(error);
+      else setReady(true);
+    });
+  }, [inCamera, foreground, ready, facing, video]);
+
+  useEffect(() => {
+    if (!restarting) return;
+    // The old view is now detached. Give its capture queue time to stop.
+    const timer = setTimeout(() => setRestarting(false), 500);
+    return () => clearTimeout(timer);
+  }, [restarting]);
 
   useEffect(() => {
     if (!cloud.loaded || !cloud.operator || page !== 'camera' || !permission ||
@@ -98,8 +150,21 @@ function CameraScreen() {
   },[cloud.failure]);
   useEffect(() => {
     const changing = AppState.addEventListener('change', state => {
-      if (state === 'active') void refresh();
-      if (state === 'background' && recording) camera.current?.stopRecording();
+      if (state === 'active') {
+        setForeground(true);
+        void refresh();
+        if (video) void refreshMic().then(result => {
+          if (!result.granted && !busy.current) {
+            resetPreview();
+            setMode('picture');
+          }
+        }).catch(() => {});
+      }
+      if (state === 'background' || (checkPreview && state === 'inactive')) {
+        setForeground(false);
+        if (checkPreview) setReady(false);
+        if (state === 'background') clip.current?.stop(true);
+      }
     });
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       if (locked || draft) return true;
@@ -108,7 +173,7 @@ function CameraScreen() {
       return true;
     });
     return () => { changing.remove(); back.remove(); };
-  }, [page, locked, recording, refresh, draft]);
+  }, [page, locked, video, refresh, refreshMic, draft]);
 
   useEffect(() => {
     if (page !== 'camera') return;
@@ -118,50 +183,60 @@ function CameraScreen() {
   }, [page]);
 
   function open(page: 'editor' | 'album' | 'cloud') {
-    setReady(false);
-    setZoom(0);
+    resetPreview();
     setPage(page);
   }
-  function changeMode(next: CameraMode) {
-    if (mode === next) return;
+  async function changeMode(next: CameraMode) {
+    if (mode === next || busy.current) return;
     if (next === 'video' && !supportsVideo) {
       Alert.alert('需要安装原生版', '当前运行环境没有视频水印组件。请安装 Sunward记事本原生版后再录制。');
       return;
     }
-    setReady(false);
+    if (next === 'video' && !microphone?.granted) {
+      busy.current = true;
+      setStatus('permission');
+      try {
+        if (!(await askMic()).granted) {
+          Alert.alert('需要麦克风权限', '请允许 Sunward记事本使用麦克风，再切换到视频。', [
+            { text: '取消' }, { text: '去设置', onPress: () => void Linking.openSettings() },
+          ]);
+          return;
+        }
+      } catch {
+        Alert.alert('无法访问麦克风', '请检查麦克风权限，再切换到视频。');
+        return;
+      } finally {
+        busy.current = false;
+        setStatus('idle');
+      }
+    }
+    resetPreview();
     setFlash(false);
-    setZoom(0);
     setMode(next);
   }
 
   async function shoot() {
     const device = camera.current;
-    if (recording) {
-      device?.stopRecording();
+    if (clip.current) {
+      clip.current.stop();
       return;
     }
-    if (!device || !ready || busy.current || !cloud.address) return;
+    if (!device || !foreground || !ready || busy.current || !cloud.address) return;
     busy.current = true;
     let snapshot: string | undefined;
     let source: string | undefined;
     try {
-      if (video && !microphone?.granted && !(await askMic()).granted) {
-        Alert.alert('需要麦克风权限', '录制有声视频需要使用麦克风。', [
-          { text: '取消' }, { text: '去设置', onPress: () => void Linking.openSettings() },
-        ]);
-        return;
-      }
-      if (device !== camera.current) return;
       const time = Date.now();
       const current = { template, address: cloud.address, movement, operator:cloud.operator,member:cloud.member, capturedAt: time, stamp: formatStamp(time) };
       setFrame(current);
       let picture: CameraCapturedPicture | undefined;
       if (video) {
-        setSeconds(0);
-        setStatus('recording');
-        const result = await device.recordAsync({ maxDuration: 60, progressUpdateInterval: 0.5 });
-        if (!result?.uri) throw new Error('未收到视频文件');
-        source = result.uri;
+        clip.current = startClip(device, (phase, elapsed) => {
+          setStatus(phase);
+          setSeconds(elapsed);
+        }, releaseSource);
+        try { source = await clip.current.result; }
+        finally { clip.current = undefined; }
         setStatus('saving');
       } else {
         setStatus('saving');
@@ -173,12 +248,16 @@ function CameraScreen() {
       setJob(undefined);
       const preview=await prepareMedia(current,snapshot,video?source:undefined);
       currentDraft.current=preview;
-      setReady(false);setZoom(0);setDraft(preview);
+      resetPreview();setDraft(preview);
     } catch (error) {
       if (__DEV__) console.error(error);
-      Alert.alert('未能保存作品', '请检查相机权限和剩余空间后重试。视频合成时请保持应用在前台。');
+      if (video && !source) {
+        failPreview(error instanceof CaptureError ? error.message : '录像中断，请检查麦克风和剩余空间，再重新打开相机。');
+      } else {
+        Alert.alert('未能保存作品', '请检查相机权限和剩余空间后重试。视频合成时请保持应用在前台。');
+      }
     } finally {
-      if(source)try { new File(source).delete(); } catch { /* Camera cache may have been cleared. */ }
+      if(source)releaseSource(source);
       if (snapshot) releaseCapture(snapshot);
       setJob(undefined);
       setFrame(undefined);
@@ -246,23 +325,38 @@ function CameraScreen() {
         <Text style={[s.small, flash && s.active]}>{video ? '补光' : '闪光'}  {flash ? '开' : '关'}</Text>
       </Pressable>
       <Pressable accessibilityLabel="翻转镜头" hitSlop={12} disabled={locked} onPress={() => {
-        setReady(false); setZoom(0); setFlash(false); setFacing(facing === 'back' ? 'front' : 'back');
+        resetPreview(); setFlash(false); setFacing(facing === 'back' ? 'front' : 'back');
       }}><Icon name="flip" /></Pressable>
     </View>
     <View style={s.finder}>
-      {permission?.granted ? <>
-        <CameraView key={facing + mode} ref={camera} style={StyleSheet.absoluteFill}
+      {previewError ? <View style={s.center}>
+        <Text style={s.label}>{video ? '暂时无法录像' : '取景未就绪'}</Text>
+        <Text style={s.help}>{previewError}</Text>
+        <Pressable style={s.button} disabled={locked} onPress={restartCamera}>
+          <Text style={s.dark}>重新打开相机</Text>
+        </Pressable>
+      </View> : restarting ? <View style={s.center}><ActivityIndicator color={gold}/></View> : permission?.granted ? <>
+        <CameraView key={checkPreview ? 'camera' : facing + mode} ref={camera} style={StyleSheet.absoluteFill}
           facing={facing} zoom={zoom} mode={mode} flash={flash && !video ? 'on' : 'off'}
           enableTorch={flash && video} videoQuality="720p"
-          onRecordingProgress={event => setSeconds(Math.floor(event.duration))}
-          onCameraReady={() => setReady(true)}
-          onMountError={() => { setReady(false); Alert.alert('相机不可用', '请确认其他应用已释放相机。'); }} />
+          onRecordingProgress={event => clip.current?.progress(event.duration)}
+          onCameraReady={() => { if (!checkPreview) setReady(true); }}
+          onMountError={() => failPreview('相机连接中断，请重新打开相机。')} />
         <View style={s.bottom} pointerEvents="none">
           <Watermark frame={frame ?? { template, address:cloud.address, movement,operator:cloud.operator,capturedAt: now, stamp: formatStamp(now) }} />
         </View>
-        <LensControls key={facing + mode} camera={camera} ready={ready} onZoom={setZoom} />
-        {recording && <Text style={s.rec}>●  {seconds} / 60 秒</Text>}
-        {!locked && now - saved < 3200 && <Text style={s.toast}>{toast}</Text>}
+        <LensControls key={facing + mode} camera={camera} ready={ready && (!locked || status === 'recording')} onZoom={setZoom} />
+        {status === 'recording' && <Text style={s.rec}>●  {seconds} / 60 秒</Text>}
+        {status === 'starting' && <Text style={s.toast}>正在启动录像…</Text>}
+        {status === 'stopping' && <Text style={s.toast}>正在结束录像…</Text>}
+        {status === 'permission' && <Text style={s.toast}>正在检查麦克风权限…</Text>}
+        {video && !locked && ready && now - saved >= 3200 &&
+          <Pressable accessibilityRole="button" accessibilityLabel="重新打开相机" hitSlop={8}
+            style={s.restart} onPress={restartCamera}>
+            <Text style={s.small}>重开镜头</Text>
+          </Pressable>}
+        {!locked && !ready && <Text style={s.toast}>{video ? '正在准备录像…' : '正在启动相机…'}</Text>}
+        {!locked && ready && now - saved < 3200 && <Text style={s.toast}>{toast}</Text>}
       </> : <View style={s.center}>
         <Text style={s.label}>Sunward记事本</Text>
         <Text style={s.help}>先选入库或出库。拍完可预览，确认后再上传。</Text>
@@ -290,8 +384,8 @@ function CameraScreen() {
         <Icon name="album" /><Text style={s.small}>相册</Text>
       </Pressable>
       <Pressable accessibilityLabel={recording ? '停止录制' : video ? '开始录制' : '拍照'}
-        disabled={!ready || !permission?.granted || status === 'saving'} onPress={shoot}
-        style={[s.ring, !ready && { opacity: 0.4 }]}>
+        disabled={!recording && (!ready || !foreground || !permission?.granted || locked)} onPress={shoot}
+        style={[s.ring, !recording && (!ready || locked) && { opacity: 0.4 }]}>
         <View style={[s.shutter, video && { backgroundColor: '#FF5949' }, recording && s.stop]} />
       </Pressable>
       <Pressable disabled={locked} style={s.side} onPress={() => open('editor')}>
@@ -333,6 +427,8 @@ const s = StyleSheet.create({
   stop: { width: 30, height: 30, borderRadius: 6 },
   rec: { position: 'absolute', alignSelf: 'center', color: '#FFF', backgroundColor: '#AC2935',
     top: 16, borderRadius: 18, overflow: 'hidden', paddingHorizontal: 14, paddingVertical: 6 },
+  restart: { position:'absolute', top:12, right:12, backgroundColor:'#101416CC', paddingHorizontal:12,
+    paddingVertical:8, borderRadius:18 },
   toast: { position: 'absolute', alignSelf: 'center', top: 22, backgroundColor: '#101416CC',
     paddingHorizontal: 18, paddingVertical: 10, color: 'white', borderRadius: 20, overflow: 'hidden' },
 });
