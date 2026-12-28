@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, AppState, BackHandler, Image, Linking, Platform, Pressable, StyleSheet, Text, View,
+  ActivityIndicator, Alert, AppState, BackHandler, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -11,7 +11,9 @@ import { StatusBar } from 'expo-status-bar';
 import { File } from 'expo-file-system';
 import { SQLiteProvider, useSQLiteContext, type SQLiteDatabase } from 'expo-sqlite';
 import { releaseCapture } from 'react-native-view-shot';
-import { currentTemplate, formatStamp, initialize, flowLabel, lastFlow, rememberFlow, type Flow } from './database';
+import { currentTemplate, emptyDetails, formatStamp, initialize, flowLabel, lastFlow, rememberFlow, type Flow } from './database';
+import { Home } from './Home';
+import { DetailsForm } from './DetailsForm';
 import { acceptMedia, discardDraft, prepareMedia, type Draft, supportsVideo, type Frame } from './media';
 import { Composer, Watermark, type RenderJob } from './Watermark';
 import { Album, Editor, Movie, gold, Icon } from './Panels';
@@ -55,10 +57,12 @@ export default function App() {
 function CameraScreen() {
   const db = useSQLiteContext();
   const [template, setTemplate] = useState(() => currentTemplate(db));
-  const [page, setPage] = useState<'camera' | 'album' | 'editor' | 'cloud'>('camera');
+  const [page, setPage] = useState<'home' | 'camera' | 'album' | 'editor' | 'cloud'>('home');
+  const origin=useRef<'home'|'camera'>('home');
   const cloud = useCloud(db);
   const [movement,setMovement]=useState<Flow>(()=>lastFlow(db));
   const [draft,setDraft]=useState<Draft>();
+  const [details,setDetails]=useState(emptyDetails);
   const currentDraft=useRef<Draft | undefined>(undefined);
   const [committing,setCommitting]=useState(false);
   const [toast,setToast]=useState('');
@@ -168,23 +172,32 @@ function CameraScreen() {
     });
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       if (locked || draft) return true;
-      if (page === 'camera') return false;
-      setPage('camera');
+      if (!cloud.operator || page === 'home') return false;
+      if (page === 'camera') goHome();
+      else setPage(origin.current);
       return true;
     });
     return () => { changing.remove(); back.remove(); };
-  }, [page, locked, video, refresh, refreshMic, draft]);
+  }, [page, locked, video, refresh, refreshMic, draft,cloud.operator]);
 
   useEffect(() => {
-    if (page !== 'camera') return;
+    if (page !== 'camera' || locked || draft) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [page]);
+  }, [page, locked, draft]);
 
-  function open(page: 'editor' | 'album' | 'cloud') {
+  function goHome() {
     resetPreview();
-    setPage(page);
+    setFlash(false);
+    setMode('picture');
+    setPage('home');
+  }
+  function open(next: 'camera'|'editor' | 'album' | 'cloud') {
+    if(busy.current)return;
+    origin.current=page==='camera'?'camera':'home';
+    resetPreview();
+    setPage(next);
   }
   async function changeMode(next: CameraMode) {
     if (mode === next || busy.current) return;
@@ -248,7 +261,7 @@ function CameraScreen() {
       setJob(undefined);
       const preview=await prepareMedia(current,snapshot,video?source:undefined);
       currentDraft.current=preview;
-      resetPreview();setDraft(preview);
+      resetPreview();setDetails(emptyDetails);setDraft(preview);
     } catch (error) {
       if (__DEV__) console.error(error);
       if (video && !source) {
@@ -272,40 +285,52 @@ function CameraScreen() {
     try {
       if(action!=='undo'){
         const send=action==='upload';
-        const id=await acceptMedia(db,draft,send);
+        const id=await acceptMedia(db,{...draft,item:{...draft.item,...details}},send);
         setSaved(Date.now());
         setToast(send?'已加入上传队列，可点「上传」查看进度':'已保存到本机相册');
         cloud.added(send,id);
       }
       currentDraft.current=undefined;
-      discardDraft(draft);setDraft(undefined);
+      discardDraft(draft);setDraft(undefined);setDetails(emptyDetails);
     } catch {Alert.alert('未能保存作品或上传任务','请检查手机存储空间，预览仍然保留，可以重试。');}
     finally {busy.current=false;setCommitting(false);}
   }
-  const close = () => setPage('camera');
+  const close = () => setPage(origin.current);
   if(!cloud.loaded)return <View style={s.center}><ActivityIndicator color={gold}/></View>;
-  if(draft) return <View style={{flex:1}}>
+  if(cloud.readFailed)return <View style={s.center}>
+    <Text style={s.label}>暂时无法读取登记信息</Text>
+    <Text style={s.help}>请解锁手机后重试，无需重新登记。</Text>
+    <Pressable style={s.button} onPress={cloud.retryIdentity}><Text style={s.dark}>重试</Text></Pressable>
+  </View>;
+  if(!cloud.operator)return <CloudPanel key="registration" cloud={cloud} close={goHome}/>;
+  if(page==='home')return <Home cloud={cloud} open={open}/>;
+  if(draft) return <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
+    <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{flexGrow:1}}>
     <View style={[s.top,{justifyContent:'space-between'}]}>
       <Text style={s.label}>{flowLabel(draft.item.movement)} · {draft.item.kind==='photo'?'照片':'视频'}预览</Text>
       <Text style={s.small}>尚未上传</Text>
     </View>
-    <View style={s.finder}>
+    <View style={[s.finder,{minHeight:130}]}>
       {draft.item.kind==='photo'?<Image source={{uri:draft.file.uri}} resizeMode="contain" style={{flex:1}}/>:<Movie uri={draft.file.uri}/>}
     </View>
     <View style={s.review}>
       <Text style={s.reviewBy}>{draft.item.operator}  ·  {draft.item.stamp}</Text>
       <Text style={s.reviewAddress}>{cloud.address}</Text>
     </View>
+    <DetailsForm member={draft.item.member} value={details} change={setDetails} disabled={committing}/>
     <View style={{flexDirection:'row',gap:14,paddingHorizontal:16,paddingBottom:16}}>
       <Pressable accessibilityRole="button" accessibilityHint="放弃本次拍摄并返回相机，不保存或上传" style={[s.button,{flex:1,backgroundColor:'#293237'}]} disabled={committing} onPress={()=>void decide('undo')}><Text style={s.label}>撤销</Text></Pressable>
       <Pressable accessibilityRole="button" accessibilityHint="将当前作品保存并上传到负责人相册" style={[s.button,{flex:1}]} disabled={committing} onPress={()=>void decide('upload')}><Text style={[s.label,s.dark]}>{committing?'处理中…':'上传'}</Text></Pressable>
     </View>
     {!cloud.member&&<Pressable disabled={committing} style={{paddingBottom:14}} onPress={()=>void decide('local')}><Text style={[s.small,{textAlign:'center'}]}>仅存本机</Text></Pressable>}
-  </View>;
-  if (page === 'cloud'|| !cloud.operator) return <CloudPanel cloud={cloud} close={close} />;
+    </ScrollView>
+  </KeyboardAvoidingView>;
+  if (page === 'cloud') return <CloudPanel cloud={cloud} close={close} />;
+  if (page === 'album') return <Album cloud={cloud} close={close} />;
   if (!cloud.address) return <View style={s.center}>
     {!cloud.addressStatus && <ActivityIndicator color={gold}/>}
     <Text style={s.help}>{cloud.addressStatus || '正在获取仓库地址…'}</Text>
+    <Pressable onPress={goHome}><Text style={s.active}>返回首页</Text></Pressable>
     {!!cloud.addressStatus && <>
       <Pressable style={s.button} onPress={cloud.retryAddress}><Text style={s.dark}>重试</Text></Pressable>
       <Pressable style={s.button} onPress={()=>open('cloud')}><Text style={s.dark}>上传管理</Text></Pressable>
@@ -313,11 +338,12 @@ function CameraScreen() {
   </View>;
   if (page === 'editor') return <Editor initial={template} address={cloud.address} close={close}
     apply={value => { setTemplate(value); close(); }} />;
-  if (page === 'album') return <Album cloud={cloud} close={close} />;
 
   return <>
     <View style={s.top}>
-      <View style={s.brand}><View style={s.sun} /><Text numberOfLines={1} adjustsFontSizeToFit style={s.wordmark}>Sunward记事本</Text></View>
+      <Pressable style={s.brand} accessibilityLabel="返回首页" hitSlop={8} disabled={locked} onPress={goHome}>
+        <Icon name="back"/><Text style={s.wordmark}>首页</Text>
+      </Pressable>
       <Pressable accessibilityLabel="上传管理" hitSlop={8} disabled={locked} onPress={() => open('cloud')}>
         <Text style={[s.small,cloud.enabled&&s.active,!!cloud.summary.failed&&!cloud.progress&&{color:'#FFA692'}]}>上传{cloud.progress?' '+cloud.progress.percent+'%':cloud.summary.failed?' · 失败 '+cloud.summary.failed:cloud.summary.pending?' · '+cloud.summary.pending:''}</Text>
       </Pressable>
@@ -345,10 +371,11 @@ function CameraScreen() {
         <View style={s.bottom} pointerEvents="none">
           <Watermark frame={frame ?? { template, address:cloud.address, movement,operator:cloud.operator,capturedAt: now, stamp: formatStamp(now) }} />
         </View>
-        <LensControls key={facing + mode} camera={camera} ready={ready && (!locked || status === 'recording')} onZoom={setZoom} />
-        {status === 'recording' && <Text style={s.rec}>●  {seconds} / 60 秒</Text>}
-        {status === 'starting' && <Text style={s.toast}>正在启动录像…</Text>}
-        {status === 'stopping' && <Text style={s.toast}>正在结束录像…</Text>}
+        <LensControls key={facing + mode} camera={camera} ready={ready}
+          disabled={locked && status !== 'recording'} onZoom={setZoom} />
+        {(recording || status === 'stopping') && <Text style={s.rec}>
+          {status === 'starting' ? '正在启动录像…' : status === 'stopping' ? '正在结束录像…' : '●  ' + seconds + ' / 60 秒'}
+        </Text>}
         {status === 'permission' && <Text style={s.toast}>正在检查麦克风权限…</Text>}
         {video && !locked && ready && now - saved >= 3200 &&
           <Pressable accessibilityRole="button" accessibilityLabel="重新打开相机" hitSlop={8}
@@ -405,7 +432,6 @@ const s = StyleSheet.create({
   top: { height: 58, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 16 },
   brand: { flexDirection: 'row', alignItems: 'center', flex: 1, gap: 9 },
   wordmark: { color: '#FFF', fontWeight: '900', fontSize: 16, letterSpacing: 0.1, flexShrink:1 },
-  sun: { width: 17, height: 17, borderRadius: 9, backgroundColor: gold },
   finder: { flex: 1, overflow: 'hidden', backgroundColor: '#1B2226', borderRadius: 20 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 16, paddingHorizontal: 32 },
   bottom: { position: 'absolute', bottom: 0, left: 0, right: 0 },
@@ -426,6 +452,7 @@ const s = StyleSheet.create({
   shutter: { width: 62, height: 62, borderRadius: 32, backgroundColor: 'white' },
   stop: { width: 30, height: 30, borderRadius: 6 },
   rec: { position: 'absolute', alignSelf: 'center', color: '#FFF', backgroundColor: '#AC2935',
+    minWidth:142, textAlign:'center', fontVariant:['tabular-nums'],
     top: 16, borderRadius: 18, overflow: 'hidden', paddingHorizontal: 14, paddingVertical: 6 },
   restart: { position:'absolute', top:12, right:12, backgroundColor:'#101416CC', paddingHorizontal:12,
     paddingVertical:8, borderRadius:18 },

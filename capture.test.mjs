@@ -58,7 +58,7 @@ function recorder(t) {
     stopRecording() { stops++; },
   };
   const clip = startClip(camera, (...args) => events.push(args), uri => late.push(uri));
-  assert.deepEqual(calls, [{ maxDuration: 60, progressUpdateInterval: 0.5 }]);
+  assert.deepEqual(calls, [{ maxDuration: 60, progressUpdateInterval: 0.2 }]);
   return { ...clip, advance, events, late, resolve, reject, stops: () => stops };
 }
 
@@ -82,6 +82,19 @@ test('clock follows native frames, stop is idempotent and completion cancels all
   assert.equal(r.stops(), 1);
   assert.equal(r.late.length, 0);
   assert.equal(r.events.length, 4);
+});
+
+test('first progress confirms recording immediately and fractional updates do not redraw the clock', async t => {
+  const r = recorder(t);
+  r.progress(0);
+  assert.deepEqual(r.events, [['starting', 0]]);
+  r.progress(0.12);
+  assert.deepEqual(r.events.at(-1), ['recording', 0]);
+  for (let i = 1; i < 10; i++) r.progress(i / 5);
+  assert.deepEqual(r.events, [['starting', 0], ['recording', 0], ['recording', 1]]);
+  r.stop();
+  r.resolve({ uri: 'ok.mov' });
+  assert.equal(await r.result, 'ok.mov');
 });
 
 test('stop tapped immediately after start is applied on the first frame', async t => {

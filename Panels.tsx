@@ -85,10 +85,13 @@ export function Album({ close, cloud }: { close: () => void; cloud:Cloud }) {
       {selected.kind === 'photo'
         ? <Image style={s.full} source={{ uri }} resizeMode="contain" />
         : <Movie uri={uri} />}
-      <View style={{paddingHorizontal:16,paddingTop:12}}>
+      <ScrollView style={{flexGrow:0,maxHeight:'48%'}} contentContainerStyle={{paddingHorizontal:16,paddingTop:12,gap:6}}>
+        {!!selected.carrier&&<Text style={s.hint}>承运商　{selected.carrier}</Text>}
+        {!!selected.customer_code&&<Text style={s.hint}>客户代码　{selected.customer_code}</Text>}
+        {!!selected.remark&&<Text style={s.hint}>备注　{selected.remark}</Text>}
         <TransferCard item={selected} cloud={cloud}/>
         {!!cloud.status&&<Text style={s.hint}>{cloud.status}</Text>}
-      </View>
+      </ScrollView>
       <Pressable style={[s.chip,{flex:0,marginHorizontal:16,marginVertical:12,minHeight:48}]} onPress={() =>
         shareCapture(selected).catch(() => Alert.alert('无法分享', '请检查文件是否存在。'))}>
         <Text style={{color:'white',fontWeight:'600'}}>分享作品</Text>
@@ -111,6 +114,9 @@ export function Album({ close, cloud }: { close: () => void; cloud:Cloud }) {
         <View style={s.full}>
           <Text numberOfLines={1} style={s.title}>{flowLabel(item.movement)} · {item.operator || item.title}</Text>
           <Text style={s.hint}>{item.kind === 'photo' ? '照片' : '视频'}  ·  {item.stamp}</Text>
+          {!!(item.carrier||item.customer_code||item.remark)&&<Text numberOfLines={1} style={s.hint}>
+            {[item.carrier,item.customer_code,item.remark].filter(Boolean).join(' · ')}
+          </Text>}
           <Text style={{color:item.uploaded_at!==null?'#71DDB0':item.last_error?'#FFA692':gold,fontWeight:'600'}}>{transferLabel(item,cloud)}</Text>
         </View>
       </Pressable>} />

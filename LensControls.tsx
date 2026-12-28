@@ -10,6 +10,7 @@ type Lens = {
 type Props = {
   camera: React.RefObject<CameraView | null>;
   ready: boolean;
+  disabled: boolean;
   onZoom: (value: number) => void;
 };
 
@@ -18,7 +19,7 @@ function distance(e: GestureResponderEvent) {
   return b ? Math.hypot(b.pageX - a.pageX, b.pageY - a.pageY) : 0;
 }
 
-export function LensControls({ camera, ready, onZoom }: Props) {
+export function LensControls({ camera, ready, disabled, onZoom }: Props) {
   const [limits, setLimits] = useState([1, 1]);
   const [ratio, setRatio] = useState(1);
   const [point, setPoint] = useState<{ x: number; y: number }>();
@@ -40,7 +41,7 @@ export function LensControls({ camera, ready, onZoom }: Props) {
   }, [ready]);
   function change(value: number) {
     const [raw, max] = limits;
-    if (raw <= 1 || max <= 1) return;
+    if (disabled || raw <= 1 || max <= 1) return;
     const next = Math.min(max, Math.max(1, value));
     setRatio(next);
     onZoom(Platform.OS === 'ios' ? Math.log(next) / Math.log(raw) : next / raw);
@@ -64,7 +65,7 @@ export function LensControls({ camera, ready, onZoom }: Props) {
   async function release() {
     const {x,y,moved} = gesture.current;
     const {width,height} = frame.current;
-    if (!ready || moved || x < 0 || y < 0 || x > width || y > height) return;
+    if (disabled || !ready || moved || x < 0 || y < 0 || x > width || y > height) return;
     const focus = native();
     let ok = false;
     try { ok = !!(await focus?.sunwardFocus?.(x / width, y / height)); } catch {}
@@ -76,13 +77,13 @@ export function LensControls({ camera, ready, onZoom }: Props) {
   const buttons = [1, 2, 3, 5, 8].filter(n => n <= limits[1]);
   return <>
     <View style={StyleSheet.absoluteFill} onLayout={e => { frame.current = e.nativeEvent.layout; }}
-      onStartShouldSetResponder={() => ready}
+      onStartShouldSetResponder={() => ready && !disabled}
       onResponderGrant={start} onResponderMove={move} onResponderRelease={release}>
       {point && <View pointerEvents="none" style={[s.square, { left: point.x - 32, top: point.y - 32 }]} />}
       {!!hint && <Text pointerEvents="none" style={s.hint}>{hint}</Text>}
     </View>
     {ready && limits[1] > 1 && <View style={s.zoom}>
-      {buttons.map(n => <Pressable key={n} accessibilityLabel={n+' 倍变焦'} onPress={() => change(n)}
+      {buttons.map(n => <Pressable key={n} disabled={disabled} accessibilityLabel={n+' 倍变焦'} onPress={() => change(n)}
         style={[s.key, Math.abs(n - ratio) < .05 && s.active]}>
         <Text style={{ color: Math.abs(n - ratio) < .05 ? '#171509' : '#fff', fontWeight:'700' }}>{n}×</Text>
       </Pressable>)}

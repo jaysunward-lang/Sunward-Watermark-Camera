@@ -74,7 +74,8 @@ async function upload(row: Capture, key: string, active: () => boolean, report: 
     percent:sent===size?100:Math.min(99,Math.floor(sent*100/size))});
   progress(0);
   const { filename, kind, title, note, captured_at, stamp, template_id } = row;
-  const meta = JSON.stringify({ filename, kind, title, note, captured_at, stamp, template_id, size, movement:row.movement,operator:row.operator });
+  const meta = JSON.stringify({ filename, kind, title, note, captured_at, stamp, template_id, size, movement:row.movement,operator:row.operator,
+    carrier:row.carrier,customer_code:row.customer_code,remark:row.remark });
   let info = await request(key, '', meta);
   const chunks=Math.ceil(size/CHUNK);
   function validate(reply:Reply,expected?:number){
@@ -137,6 +138,8 @@ async function loadIdentity():Promise<Identity|undefined>{
 export function useCloud(db: Connection) {
   const [completed,setCompleted]=useState(0);
   const [loaded,setLoaded]=useState(false);
+  const [readFailed,setReadFailed]=useState(false);
+  const [readAttempt,setReadAttempt]=useState(0);
   const [identity,setIdentity]=useState<Identity>();
   const [addressStatus,setAddressStatus]=useState('');
   const [addressAttempt,setAddressAttempt]=useState(0);
@@ -216,10 +219,10 @@ export function useCloud(db: Connection) {
   useEffect(()=>{
     mounted.current=true;
     void loadIdentity().then(value=>{if(mounted.current)setIdentity(value)})
-      .catch(()=>setStatus('暂时无法读取安全存储，请重新打开应用'))
+      .catch(()=>{if(mounted.current)setReadFailed(true);})
       .finally(()=>setLoaded(true));
     return ()=>{mounted.current=false;epoch.current++;};
-  },[]);
+  },[readAttempt]);
   useEffect(()=>{
     refresh();
     if(!identity?.operator)return;
@@ -275,6 +278,7 @@ export function useCloud(db: Connection) {
   return {
     address:identity?.address, addressStatus, retryAddress:()=>setAddressAttempt(count=>count+1),
     completed,finishedKind,progress,failure,loaded,enabled,member,operator:identity?.operator||'',paired:!!identity,summary,status,connect,toggle,retryOne,
+    readFailed,retryIdentity(){setLoaded(false);setReadFailed(false);setReadAttempt(n=>n+1);},
     added(send:boolean,id:number) {
       if(send)manual.current.add(id);
       refresh();

@@ -46,13 +46,13 @@ export function CloudPanel({cloud,close}:{cloud:Cloud;close:()=>void}){
       onBarcodeScanned={e=>void submit(undefined,e.data)}/>:
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:22,gap:16}}>
       {!cloud.operator?<><Text style={s.hero}>首次登记</Text>
-        <Text style={s.text}>登记后直接拍照或录像。水印会带上仓库地址和姓名或工号，预览后可撤销或上传。</Text>
+        <Text style={s.text}>本机只需登记一次。以后打开 App 会直接进入首页，选择「拍照机」即可拍照或录像。</Text>
         <TextInput style={s.input} maxLength={24} value={name} placeholder="姓名或工号" onChangeText={setName} placeholderTextColor="#9dafb6"/>
         {!cloud.paired&&<TextInput style={s.input} autoCapitalize="characters" autoCorrect={false} value={code} maxLength={18} placeholder="12 位邀请码" onChangeText={setCode} placeholderTextColor="#9dafb6"/>}
         <Pressable style={s.primary} disabled={busy} onPress={()=>submit(cloud.paired?undefined:code)}>
-          <Text style={s.strong}>{busy?'正在连接…':cloud.paired?'保存并进入相机':'进入相机'}</Text></Pressable>
+          <Text style={s.strong}>{busy?'正在连接…':cloud.paired?'保存并进入首页':'登记并进入首页'}</Text></Pressable>
         {!cloud.paired&&<Pressable style={s.outline} disabled={busy} onPress={startScan}><Text style={s.link}>扫描已有配对码</Text></Pressable>}
-        <Text style={s.text}>{cloud.paired?'已保留原有配对，填写署名后即可拍摄。':'请向负责人领取一次性邀请码。已登记的手机下次可直接进入相机。'}</Text>
+        <Text style={s.text}>{cloud.paired?'已保留原有配对，填写署名后即可拍摄。':'请向负责人领取一次性邀请码。拍摄后可选填承运商、客户代码和备注，确认上传后负责人可见。'}</Text>
       </>:<>
         <View style={s.box}>
           <Text style={{color:gold,fontWeight:'600'}}>当前署名 · {cloud.operator}</Text>

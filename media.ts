@@ -1,7 +1,7 @@
 import { requireOptionalNativeModule, uuid } from 'expo';
 import { Directory, File, Paths } from 'expo-file-system';
 import { shareAsync } from 'expo-sharing';
-import { addCapture, type Connection, type Capture, type Template, type Flow } from './database';
+import { addCapture, emptyDetails, type Connection, type Capture, type Template, type Flow } from './database';
 
 // Expo Go doesn't include this native module. Keep photos and the database usable there.
 const renderer = requireOptionalNativeModule<{
@@ -32,7 +32,7 @@ export async function prepareMedia(
     }
     if (!file.exists || !file.size) throw new Error('未生成有效文件，请检查存储空间。');
     const { template, stamp, capturedAt } = frame;
-    return {file, item:{ movement:frame.movement ?? "",operator:frame.operator ?? "",member:frame.member ?? "",
+    return {file, item:{ ...emptyDetails, movement:frame.movement ?? "",operator:frame.operator ?? "",member:frame.member ?? "",
       filename, kind: sourceVideo ? 'video' : 'photo',
       // Preserve each capture's address in the searchable note without changing the user's template.
       title: template.title, note: [template.note,frame.address].filter(Boolean).join(' · '), template_id: template.id,

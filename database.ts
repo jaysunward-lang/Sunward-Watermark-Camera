@@ -10,7 +10,19 @@ export interface Connection {
 export type Template = { id: number; title: string; note: string };
 export type Flow = 'in' | 'out';
 export const flowLabel = (v: string) => v === 'in' ? '入库' : v === 'out' ? '出库' : '未分类';
-export type Capture = {
+export type Details = {carrier:string;customer_code:string;remark:string};
+export const emptyDetails:Details={carrier:'',customer_code:'',remark:''};
+export const fieldLimit={carrier:64,customer_code:48,remark:180};
+export function cleanDetails(input:Partial<Details>):Details{
+  const result={...emptyDetails};
+  for(const key of Object.keys(result) as (keyof Details)[]){
+    const value=(input[key]??'').replace(/[\u0000-\u001f\u007f]/g,' ').trim();
+    if(value.length>fieldLimit[key])throw Error('拍摄备注过长');
+    result[key]=value;
+  }
+  return result;
+}
+export type Capture = Details & {
   movement: Flow | '';
   operator: string;
   member: string;
@@ -39,7 +51,7 @@ function transaction<T>(db: Connection, write: () => T): T {
 export function initialize(db: Connection) {
   db.execSync('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;');
   const version = db.getFirstSync<{ user_version: number }>('PRAGMA user_version')!.user_version;
-  if (version > 3) throw new Error('数据库版本较新，请升级应用后再打开。');
+  if (version > 4) throw new Error('数据库版本较新，请升级应用后再打开。');
   if (version === 0) transaction(db, () => db.execSync(`
     CREATE TABLE templates (
       id INTEGER PRIMARY KEY,
@@ -94,6 +106,21 @@ export function initialize(db: Connection) {
     CREATE INDEX member_captures ON captures(member, captured_at DESC, id DESC);
     PRAGMA user_version = 3;
   `));
+  if (version < 4) transaction(db, () => db.execSync(`
+    ALTER TABLE captures ADD COLUMN carrier TEXT NOT NULL DEFAULT '';
+    ALTER TABLE captures ADD COLUMN customer_code TEXT NOT NULL DEFAULT '';
+    ALTER TABLE captures ADD COLUMN remark TEXT NOT NULL DEFAULT '';
+    PRAGMA user_version = 4;
+  `));
+}
+
+// Show the spelling from the latest saved capture, isolated to this identity.
+export function recentValues(db:Connection, member:string, field:'carrier'|'customer_code'){
+  const column=field==='carrier'?'carrier':'customer_code';
+  return db.getAllSync<{value:string}>(
+    'SELECT '+column+' AS value, MAX(id) AS last_id FROM captures WHERE member=? AND '+column+
+    " <> '' GROUP BY "+column+' COLLATE NOCASE ORDER BY last_id DESC LIMIT 8',member
+  ).map(row=>row.value);
 }
 
 export function lastFlow(db: Connection): Flow {
@@ -184,13 +211,15 @@ export function saveTemplate(db: Connection, input: Template) {
 }
 
 // Only an explicit decision in the preview creates a queue entry.
-type NewCapture = Omit<Capture,'id'|'movement'|'operator'|'member'> & Partial<Pick<Capture,'movement'|'operator'|'member'>>;
+type NewCapture = Omit<Capture,'id'|'movement'|'operator'|'member'|keyof Details> &
+  Partial<Pick<Capture,'movement'|'operator'|'member'> & Details>;
 export function addCapture(db: Connection, item: NewCapture, upload=false) {
+  const details=cleanDetails(item);
   return transaction(db, () => {
     db.runSync(
-      'INSERT INTO captures(kind,filename,template_id,title,note,stamp,captured_at,movement,operator,member) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO captures(kind,filename,template_id,title,note,stamp,captured_at,movement,operator,member,carrier,customer_code,remark) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
       item.kind,item.filename,item.template_id,item.title,item.note,item.stamp,item.captured_at,
-      item.movement ?? '',item.operator ?? '',item.member ?? ''
+      item.movement ?? '',item.operator ?? '',item.member ?? '',details.carrier,details.customer_code,details.remark
     );
     // Resolve by the unique media name inside this transaction. A successful
     // employee save must always have a matching upload task, even after restart.

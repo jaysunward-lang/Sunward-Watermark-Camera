@@ -108,10 +108,14 @@ export function startClip(
   }
   function progress(seconds: number) {
     if (finished || !Number.isFinite(seconds) || seconds <= duration) return;
+    const updateClock = phase === 'starting' || Math.floor(seconds) !== Math.floor(duration);
     // A background interruption may have sent stop before the recorder started.
     if (duration === 0 && phase === 'stopping') stopSent = false;
     duration = seconds;
     if (phase === 'stopping') { requestStop(); return; }
+    // Confirm the first frames promptly, without re-rendering the whole
+    // finder or recreating the watchdog on every fractional progress event.
+    if (!updateClock) return;
     phase = 'recording';
     update(phase, Math.floor(duration));
     clearTimeout(timer);
@@ -120,7 +124,7 @@ export function startClip(
   update('starting', 0);
   timer = setTimeout(() => stop(true), 6000);
   try {
-    camera.recordAsync({ maxDuration: 60, progressUpdateInterval: 0.5 })
+    camera.recordAsync({ maxDuration: 60, progressUpdateInterval: 0.2 })
       .then(clip => finish(clip), error => finish(undefined, error));
   } catch (error) { finish(undefined, error); }
   return { result, progress, stop };

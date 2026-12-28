@@ -7,7 +7,7 @@ import { connect } from './sqlite-node.mjs';
 import {
   initialize, lastFlow, rememberFlow, currentTemplate, templates, saveTemplate, addCapture, history, formatStamp,
   autoUpload, setAutoUpload, queueHistory, uploadSummary, nextUpload, uploadSuccess, uploadFailure, retryUploads,
-  transferFor, transfers, queueOne,
+  transferFor, transfers, queueOne, recentValues,
 } from './database.ts';
 
 function fixture(t) {
@@ -84,9 +84,9 @@ test('模板更新的第二条语句出错时，事务全部回滚', (t) => {
 
 test('拒绝覆盖版本较新的数据库', (t) => {
   fixture(t)((db) => {
-    db.execSync('PRAGMA user_version = 4');
+    db.execSync('PRAGMA user_version = 5');
     assert.throws(() => initialize(db), /版本较新/);
-    assert.equal(db.getFirstSync('PRAGMA user_version').user_version, 4);
+    assert.equal(db.getFirstSync('PRAGMA user_version').user_version, 5);
   });
 });
 
@@ -170,13 +170,13 @@ test('从现有版本升级保留旧照片，且未经配对不入队', (t) => {
   const run = fixture(t);
   run(db => {
     addCapture(db,photo);
-    db.execSync('DROP INDEX member_captures; ALTER TABLE captures DROP COLUMN movement; ALTER TABLE captures DROP COLUMN operator; ALTER TABLE captures DROP COLUMN member; ALTER TABLE settings DROP COLUMN movement; DROP TABLE upload_queue; ALTER TABLE settings DROP COLUMN auto_upload; PRAGMA user_version=1;');
+    db.execSync(dropDetails+'DROP INDEX member_captures; ALTER TABLE captures DROP COLUMN movement; ALTER TABLE captures DROP COLUMN operator; ALTER TABLE captures DROP COLUMN member; ALTER TABLE settings DROP COLUMN movement; DROP TABLE upload_queue; ALTER TABLE settings DROP COLUMN auto_upload; PRAGMA user_version=1;');
   });
   run(db => {
     assert.equal(history(db)[0].filename,photo.filename);
     assert.equal(uploadSummary(db).pending,0);
     assert.equal(autoUpload(db),false);
-    assert.equal(db.getFirstSync('PRAGMA user_version').user_version,3);
+    assert.equal(db.getFirstSync('PRAGMA user_version').user_version,4);
   });
 });
 
@@ -207,7 +207,7 @@ test('从 0.2.0 升级保留待传任务，移除自动入队触发器', t=>{
   run(db=>{
     setAutoUpload(db,true);
     addCapture(db,photo,true);
-    db.execSync(`DROP INDEX member_captures; ALTER TABLE captures DROP COLUMN movement;
+    db.execSync(dropDetails+`DROP INDEX member_captures; ALTER TABLE captures DROP COLUMN movement;
       ALTER TABLE captures DROP COLUMN operator; ALTER TABLE captures DROP COLUMN member;
       ALTER TABLE settings DROP COLUMN movement;
       CREATE TRIGGER queue_capture AFTER INSERT ON captures
@@ -220,5 +220,40 @@ test('从 0.2.0 升级保留待传任务，移除自动入队触发器', t=>{
     assert.equal(uploadSummary(db).pending,1);
     assert.equal(nextUpload(db,1).movement,'');
     assert.equal(history(db).length,2);
+  });
+});
+const dropDetails='ALTER TABLE captures DROP COLUMN carrier; ALTER TABLE captures DROP COLUMN customer_code; ALTER TABLE captures DROP COLUMN remark;';
+test('v3 升级只增加空字段，原水印、队列与上传确认保持不变', t=>{
+  const run=fixture(t);
+  run(db=>{
+    const done=addCapture(db,photo,true);
+    uploadSuccess(db,done,1234);
+    addCapture(db,{...photo,filename:'b.mp4',kind:'video'},true);
+    db.execSync(dropDetails+'PRAGMA user_version=3;');
+  });
+  run(db=>{
+    assert.equal(history(db)[0].note,photo.note);
+    assert.equal(nextUpload(db,1).filename,'b.mp4');
+    assert.equal(nextUpload(db,1).carrier,'');
+    assert.equal(transferFor(db,'',1).uploaded_at,1234);
+    assert.deepEqual(recentValues(db,'','customer_code'),[]);
+  });
+});
+test('承运商、客户代码和拍后备注按身份保留，支持最近值、去重及前导零',t=>{
+  const run=fixture(t);
+  run(db=>{
+    addCapture(db,{...photo,member:'m',carrier:' UPS ',customer_code:' 00071 ',remark:' A\n1 '},true);
+    addCapture(db,{...photo,filename:'b.mp4',kind:'video',member:'m',carrier:'Test',customer_code:'NY-5'});
+    addCapture(db,{...photo,filename:'c.jpg',member:'m',carrier:'ups',customer_code:'00071'});
+    addCapture(db,{...photo,filename:'d.jpg',member:'n',carrier:'Other'});
+    assert.throws(()=>addCapture(db,{...photo,filename:'long.jpg',carrier:'a'.repeat(65)}));
+  });
+  run(db=>{
+    const row=nextUpload(db,1,'m');
+    assert.deepEqual([row.carrier,row.customer_code,row.remark,row.note],['UPS','00071','A 1',photo.note]);
+    assert.deepEqual(recentValues(db,'m','carrier'),['ups','Test']);
+    assert.deepEqual(recentValues(db,'m','customer_code'),['00071','NY-5']);
+    assert.deepEqual(recentValues(db,'n','carrier'),['Other']);
+    assert.deepEqual(recentValues(db,'','carrier'),[]);
   });
 });
