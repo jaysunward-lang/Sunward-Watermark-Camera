@@ -13,6 +13,79 @@ function before(file, anchor, addition) {
   if (code.split(anchor).length !== 2) throw Error('Camera patch mismatch: ' + file);
   fs.writeFileSync(path, code.replace(anchor, addition + anchor));
 }
+function replaceOnce(file, anchor, replacement) {
+  const path = join(root, file);
+  const code = fs.readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+  if (code.includes(replacement)) return;
+  if (code.split(anchor).length !== 2) throw Error('Camera patch mismatch: ' + file);
+  fs.writeFileSync(path, code.replace(anchor, replacement));
+}
+
+// Finish the preset change before trying to add the movie output. Use the
+// existing configuration transaction and release the mic on return to photos.
+const manager = 'ios/Current/CameraSessionManager.swift';
+replaceOnce(manager, `    if delegate.mode == .video {
+      if self.videoFileOutput == nil {
+        self.setupMovieFileCapture(withSessionConfiguration: false)
+      }
+      self.updateSessionAudioIsMuted(withSessionConfiguration: false)
+      self.updateSessionPreset(preset: delegate.videoQuality.toPreset(), withSessionConfiguration: false)
+    } else {
+      self.cleanupMovieFileCapture(withSessionConfiguration: false)`, `    if delegate.mode == .video {
+      self.updateSessionPreset(preset: delegate.videoQuality.toPreset(), withSessionConfiguration: false)
+      if self.videoFileOutput == nil {
+        self.setupMovieFileCapture(withSessionConfiguration: false)
+      }
+      self.updateSessionAudioIsMuted(withSessionConfiguration: false)
+    } else {
+      self.cleanupMovieFileCapture(withSessionConfiguration: false)
+      self.updateSessionAudioIsMuted(withSessionConfiguration: false)`);
+replaceOnce(manager, '    if delegate.isMuted {', '    if delegate.isMuted || delegate.mode != .video {');
+replaceOnce(manager, '    if !delegate.isMuted && delegate.mode == .video {', `    if !delegate.isMuted && delegate.mode == .video {
+      if session.inputs.contains(where: { ($0 as? AVCaptureDeviceInput)?.device.hasMediaType(.audio) == true }) {
+        return
+      }`);
+// onCameraReady fires on initial mount only. Check the actual session on its
+// serial queue after prop updates, then inspect the preview layer on main.
+before('ios/Current/CameraView.swift', '  func pausePreview() {', `
+  func sunwardPreviewStatus(_ video: Bool, front: Bool, promise: Promise) {
+    sessionQueue.async {
+      let manager = self.sessionManager!
+      guard self.session.isRunning, !self.session.isInterrupted,
+            self.mode == (video ? CameraMode.video : CameraMode.picture),
+            manager.currentDevice?.position == (front ? AVCaptureDevice.Position.front : AVCaptureDevice.Position.back)
+      else {
+        promise.resolve("session")
+        return
+      }
+      if video {
+        guard let output = manager.currentVideoFileOutput,
+              output.connection(with: .video)?.isActive == true else {
+          promise.resolve("video")
+          return
+        }
+        if !self.isMuted && output.connection(with: .audio)?.isActive != true {
+          promise.resolve("audio")
+          return
+        }
+      } else if manager.currentPhotoOutput == nil || manager.currentVideoFileOutput != nil {
+        promise.resolve("photo")
+        return
+      }
+      DispatchQueue.main.async {
+        let live = self.window != nil && self.previewLayer.isPreviewing
+        promise.resolve(live ? "ready" : "preview")
+      }
+    }
+  }
+
+`);
+before('ios/CameraViewModule.swift', '      AsyncFunction("pausePreview")', `
+      AsyncFunction("sunwardPreviewStatus") { (view: CameraView, video: Bool, front: Bool, promise: Promise) in
+        view.sunwardPreviewStatus(video, front: front, promise: promise)
+      }
+
+`);
 before('ios/Current/CameraSessionManager.swift', '  func updateZoom() {', `
   func sunwardZoomRange() -> [Double] {
     guard let device = captureDeviceInput?.device else { return [1, 1] }
