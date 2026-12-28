@@ -117,10 +117,11 @@ export function uploadSummary(db: Connection, member = "") {
     SELECT (SELECT count(*) FROM captures WHERE member=?) total, count(*) - count(uploaded_at) pending,
       count(uploaded_at) synced, count(NULLIF(last_error,'')) failed FROM upload_queue q JOIN captures c ON c.id=q.capture_id WHERE c.member=?`, member, member)!;
 }
-export function nextUpload(db: Connection, now: number, member = '') {
+export function nextUpload(db: Connection, now: number, member = '',only?:number) {
   return db.getFirstSync<Capture & {attempts:number}>(`
     SELECT c.*, q.attempts FROM upload_queue q JOIN captures c ON c.id=q.capture_id
-    WHERE q.uploaded_at IS NULL AND q.retry_at <= ? AND c.member=? ORDER BY q.retry_at, q.capture_id LIMIT 1`, now, member);
+    WHERE q.uploaded_at IS NULL AND q.retry_at <= ? AND c.member=? `+(only===undefined?'':'AND c.id=? ')+
+    'ORDER BY q.retry_at, q.capture_id LIMIT 1',now,member,...(only===undefined?[]:[only]));
 }
 export function uploadSuccess(db: Connection, id: number, now: number) {
   db.runSync("UPDATE upload_queue SET uploaded_at=?,last_error='' WHERE capture_id=?",now,id);
@@ -128,8 +129,36 @@ export function uploadSuccess(db: Connection, id: number, now: number) {
 export function uploadFailure(db: Connection, id: number, after: number, reason: string) {
   db.runSync('UPDATE upload_queue SET retry_at=?,attempts=attempts+1,last_error=? WHERE capture_id=? AND uploaded_at IS NULL',after,reason,id);
 }
-export function retryUploads(db: Connection) {
-  db.runSync("UPDATE upload_queue SET retry_at=0,attempts=0,last_error='' WHERE uploaded_at IS NULL");
+export function retryUploads(db: Connection,member='') {
+  db.runSync(`UPDATE upload_queue SET retry_at=0,attempts=0,last_error=''
+    WHERE uploaded_at IS NULL AND capture_id IN (SELECT id FROM captures WHERE member=?)`,member);
+}
+
+export type Transfer = Capture & {
+  queued: number | null; uploaded_at: number | null; retry_at: number | null; last_error: string | null;
+};
+const transferQuery = `SELECT c.*,q.capture_id queued,q.uploaded_at,q.retry_at,q.last_error
+  FROM captures c LEFT JOIN upload_queue q ON q.capture_id=c.id WHERE c.member=?`;
+
+export function transferFor(db:Connection, member:string, id:number) {
+  return db.getFirstSync<Transfer>(transferQuery+' AND c.id=?',member,id);
+}
+
+export function transfers(db:Connection,member:string,limit:number,outstanding=false) {
+  return db.getAllSync<Transfer>(transferQuery+(outstanding
+    ? ' AND q.uploaded_at IS NULL ORDER BY (q.last_error IS NOT NULL AND q.last_error<>\'\') DESC, c.captured_at DESC,c.id DESC'
+    : ' ORDER BY c.captured_at DESC,c.id DESC')+' LIMIT ?',member,limit);
+}
+
+// Never enqueue a different account's items or reset a completed acknowledgement.
+export function queueOne(db:Connection,member:string,id:number) {
+  return transaction(db,()=>{
+    const item=transferFor(db,member,id);
+    if(!item || item.uploaded_at!==null)return false;
+    if(item.queued===null)db.runSync('INSERT INTO upload_queue(capture_id) VALUES(?)',id);
+    else db.runSync("UPDATE upload_queue SET retry_at=0,attempts=0,last_error='' WHERE capture_id=? AND uploaded_at IS NULL",id);
+    return true;
+  });
 }
 
 export function templates(db: Connection) {
@@ -158,12 +187,18 @@ export function saveTemplate(db: Connection, input: Template) {
 type NewCapture = Omit<Capture,'id'|'movement'|'operator'|'member'> & Partial<Pick<Capture,'movement'|'operator'|'member'>>;
 export function addCapture(db: Connection, item: NewCapture, upload=false) {
   return transaction(db, () => {
-    const id = db.runSync(
+    db.runSync(
       'INSERT INTO captures(kind,filename,template_id,title,note,stamp,captured_at,movement,operator,member) VALUES(?,?,?,?,?,?,?,?,?,?)',
       item.kind,item.filename,item.template_id,item.title,item.note,item.stamp,item.captured_at,
       item.movement ?? '',item.operator ?? '',item.member ?? ''
-    ).lastInsertRowId;
-    if (upload) db.runSync('INSERT INTO upload_queue(capture_id) VALUES(?)', id);
+    );
+    // Resolve by the unique media name inside this transaction. A successful
+    // employee save must always have a matching upload task, even after restart.
+    const id=db.getFirstSync<{id:number}>('SELECT id FROM captures WHERE filename=?',item.filename)!.id;
+    if (upload) {
+      db.runSync('INSERT INTO upload_queue(capture_id) VALUES(?)', id);
+      if(!db.getFirstSync('SELECT 1 FROM upload_queue WHERE capture_id=?',id))throw Error('上传任务未保存');
+    }
     return id;
   });
 }

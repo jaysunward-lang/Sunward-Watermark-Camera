@@ -46,11 +46,20 @@ export async function prepareMedia(
 }
 
 export async function acceptMedia(db:Connection, draft:Draft, upload:boolean) {
+  if(draft.item.member && !upload)throw Error('请确认上传或撤销');
   folder.create({idempotent:true});
   const dest=mediaFile(draft.item.filename);
-  await draft.file.copy(dest);
-  try { addCapture(db,draft.item,upload); }
-  catch(e) { if(dest.exists) dest.delete(); throw e; }
+  if(dest.exists)throw Error('相同文件已保存，请先查看本机相册');
+  const size=draft.file.size;
+  if(!draft.file.exists||!size)throw Error('预览文件已失效，请重新拍摄');
+  try {
+    await draft.file.copy(dest);
+    if(!dest.exists||dest.size!==size)throw Error('文件复制不完整');
+    return addCapture(db,draft.item,upload);
+  } catch(e) {
+    try { if(dest.exists)dest.delete(); } catch { /* Keep original draft for the next attempt. */ }
+    throw e;
+  }
 }
 
 export function discardDraft(draft:Draft) {

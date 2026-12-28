@@ -87,9 +87,15 @@ function CameraScreen() {
   useEffect(()=>{
     if(cloud.completed){
       setSaved(cloud.completed);
-      setToast(cloud.summary.pending?'上传成功，还剩 '+cloud.summary.pending+' 项':'已上传到网站相册');
+      setToast((cloud.finishedKind==='video'?'视频':'照片')+'已上传到网站相册');
     }
   },[cloud.completed]);
+  useEffect(()=>{
+    if(cloud.failure){
+      setSaved(cloud.failure.at);
+      setToast((cloud.failure.kind==='video'?'视频':'照片')+'上传失败，点「上传」查看原因');
+    }
+  },[cloud.failure]);
   useEffect(() => {
     const changing = AppState.addEventListener('change', state => {
       if (state === 'active') void refresh();
@@ -186,13 +192,15 @@ function CameraScreen() {
     busy.current=true;setCommitting(true);
     try {
       if(action!=='undo'){
-        await acceptMedia(db,draft,action==='upload');
-        setSaved(Date.now());setToast(action==='upload'?'已保存，正在等待上传':'已保存到本机相册');
+        const send=action==='upload';
+        const id=await acceptMedia(db,draft,send);
+        setSaved(Date.now());
+        setToast(send?'已加入上传队列，可点「上传」查看进度':'已保存到本机相册');
+        cloud.added(send,id);
       }
       currentDraft.current=undefined;
       discardDraft(draft);setDraft(undefined);
-      if(action!=='undo')cloud.added(action==='upload');
-    } catch {Alert.alert('未能保存','请检查手机存储空间，预览仍然保留。');}
+    } catch {Alert.alert('未能保存作品或上传任务','请检查手机存储空间，预览仍然保留，可以重试。');}
     finally {busy.current=false;setCommitting(false);}
   }
   const close = () => setPage('camera');
@@ -226,13 +234,13 @@ function CameraScreen() {
   </View>;
   if (page === 'editor') return <Editor initial={template} address={cloud.address} close={close}
     apply={value => { setTemplate(value); close(); }} />;
-  if (page === 'album') return <Album member={cloud.member} close={close} />;
+  if (page === 'album') return <Album cloud={cloud} close={close} />;
 
   return <>
     <View style={s.top}>
       <View style={s.brand}><View style={s.sun} /><Text numberOfLines={1} adjustsFontSizeToFit style={s.wordmark}>Sunward记事本</Text></View>
       <Pressable accessibilityLabel="上传管理" hitSlop={8} disabled={locked} onPress={() => open('cloud')}>
-        <Text style={[s.small, cloud.enabled && s.active]}>上传{cloud.summary.pending ? ' · '+cloud.summary.pending : ''}</Text>
+        <Text style={[s.small,cloud.enabled&&s.active,!!cloud.summary.failed&&!cloud.progress&&{color:'#FFA692'}]}>上传{cloud.progress?' '+cloud.progress.percent+'%':cloud.summary.failed?' · 失败 '+cloud.summary.failed:cloud.summary.pending?' · '+cloud.summary.pending:''}</Text>
       </Pressable>
       <Pressable disabled={locked || facing === 'front'} hitSlop={10} onPress={() => setFlash(!flash)}>
         <Text style={[s.small, flash && s.active]}>{video ? '补光' : '闪光'}  {flash ? '开' : '关'}</Text>
@@ -254,7 +262,7 @@ function CameraScreen() {
         </View>
         <LensControls key={facing + mode} camera={camera} ready={ready} onZoom={setZoom} />
         {recording && <Text style={s.rec}>●  {seconds} / 60 秒</Text>}
-        {!locked && now - saved < 2600 && <Text style={s.toast}>{toast}</Text>}
+        {!locked && now - saved < 3200 && <Text style={s.toast}>{toast}</Text>}
       </> : <View style={s.center}>
         <Text style={s.label}>Sunward记事本</Text>
         <Text style={s.help}>先选入库或出库。拍完可预览，确认后再上传。</Text>

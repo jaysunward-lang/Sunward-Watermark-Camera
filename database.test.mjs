@@ -7,6 +7,7 @@ import { connect } from './sqlite-node.mjs';
 import {
   initialize, lastFlow, rememberFlow, currentTemplate, templates, saveTemplate, addCapture, history, formatStamp,
   autoUpload, setAutoUpload, queueHistory, uploadSummary, nextUpload, uploadSuccess, uploadFailure, retryUploads,
+  transferFor, transfers, queueOne,
 } from './database.ts';
 
 function fixture(t) {
@@ -116,6 +117,53 @@ test('确认上传后失败可续传，补传不重复', (t) => {
 
 test('按设备本地时间补齐日期和时分秒', () => {
   assert.equal(formatStamp(new Date(2026, 0, 2, 3, 4, 5).getTime()), '2026.01.02  03:04:05');
+});
+
+test('邀请码登记的旧视频可以单独补传，不会提交同机其他作品',t=>{
+  const run=fixture(t);
+  const video={...photo,kind:'video',filename:'video.mp4',member:'a',operator:'A',movement:'out'};
+  let id;
+  run(db=>{
+    id=addCapture(db,video);
+    addCapture(db,{...video,filename:'second.mp4'});
+    addCapture(db,{...video,filename:'other.mp4',member:'b'});
+    assert.equal(transferFor(db,'a',id).queued,null);
+    assert.equal(transferFor(db,'b',id),null);
+    assert.equal(queueOne(db,'b',id),false);
+    assert.equal(queueOne(db,'',id),false);
+    assert.equal(nextUpload(db,10,'a'),null);
+  });
+  run(db=>{
+    assert.equal(queueOne(db,'a',id),true);
+    queueOne(db,'a',id);
+    assert.equal(nextUpload(db,10,'a',id).filename,'video.mp4');
+    assert.equal(uploadSummary(db,'a').pending,1);
+    assert.equal(uploadSummary(db,'b').pending,0);
+    uploadFailure(db,id,300,'网络中断');
+    retryUploads(db,'b');
+    assert.equal(nextUpload(db,10,'a'),null);
+  });
+  run(db=>{
+    const rows=transfers(db,'a',4,true);
+    assert.equal(rows.length,2);
+    assert.equal(rows[0].last_error,'网络中断');
+    assert.equal(rows[1].queued,null);
+    assert.equal(queueOne(db,'a',id),true);
+    assert.equal(transferFor(db,'a',id).last_error,'');
+    uploadSuccess(db,id,510);
+    assert.equal(queueOne(db,'a',id),false);
+    assert.equal(transferFor(db,'a',id).uploaded_at,510);
+    assert.equal(transfers(db,'a',4,true).length,1);
+    assert.deepEqual({...uploadSummary(db,'a')},{total:2,pending:0,synced:1,failed:0});
+  });
+});
+
+test('保存时若未生成上传任务则回滚，避免视频误报保存成功',t=>{
+  fixture(t)(db=>{
+    db.execSync('CREATE TRIGGER prevent_queue BEFORE INSERT ON upload_queue BEGIN SELECT RAISE(IGNORE); END;');
+    assert.throws(()=>addCapture(db,{...photo,kind:'video',filename:'test.mp4',member:'abc'},true),/上传任务未保存/);
+    assert.equal(history(db,0,30,'abc').length,0);
+  });
 });
 
 test('从现有版本升级保留旧照片，且未经配对不入队', (t) => {

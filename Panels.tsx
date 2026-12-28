@@ -7,10 +7,12 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import Svg, { Path } from 'react-native-svg';
 import {
-  flowLabel, formatStamp, history, saveTemplate, templates, type Template, type Capture,
+  flowLabel, formatStamp, transfers, saveTemplate, templates, type Template,
 } from './database';
 import { mediaFile, shareCapture } from './media';
 import { Watermark } from './Watermark';
+import type { Cloud } from './cloud';
+import { TransferCard, transferLabel } from './Transfer';
 
 export const gold = '#FFCB56';
 const paths = {
@@ -70,10 +72,12 @@ export function Movie({ uri }: { uri: string }) {
   return <VideoView style={s.full} player={player} contentFit="contain" nativeControls />;
 }
 
-export function Album({ close, member }: { close: () => void; member:string }) {
+export function Album({ close, cloud }: { close: () => void; cloud:Cloud }) {
   const db = useSQLiteContext();
-  const [items, setItems] = useState(() => history(db,0,30,member));
-  const [selected, setSelected] = useState<Capture>();
+  const [limit,setLimit]=useState(30);
+  const items=React.useMemo(()=>transfers(db,cloud.member,limit),[db,cloud.member,cloud.summary,limit]);
+  const [selectedId,setSelected] = useState<number>();
+  const selected=items.find(item=>item.id===selectedId);
   if (selected) {
     const uri = mediaFile(selected.filename).uri;
     return <View style={s.full}>
@@ -81,24 +85,24 @@ export function Album({ close, member }: { close: () => void; member:string }) {
       {selected.kind === 'photo'
         ? <Image style={s.full} source={{ uri }} resizeMode="contain" />
         : <Movie uri={uri} />}
-      <Pressable style={[s.action, { margin: 20 }]} onPress={() =>
+      <View style={{paddingHorizontal:16,paddingTop:12}}>
+        <TransferCard item={selected} cloud={cloud}/>
+        {!!cloud.status&&<Text style={s.hint}>{cloud.status}</Text>}
+      </View>
+      <Pressable style={[s.chip,{flex:0,marginHorizontal:16,marginVertical:12,minHeight:48}]} onPress={() =>
         shareCapture(selected).catch(() => Alert.alert('无法分享', '请检查文件是否存在。'))}>
-        <Text style={s.actionText}>分享作品</Text>
+        <Text style={{color:'white',fontWeight:'600'}}>分享作品</Text>
       </Pressable>
     </View>;
   }
   return <View style={s.full}>
     <Header label="本机相册" close={close} />
-    <FlatList contentContainerStyle={s.body} data={items} keyExtractor={item => String(item.id)}
+    <FlatList contentContainerStyle={s.body} data={items} extraData={cloud.progress} keyExtractor={item => String(item.id)}
       ListEmptyComponent={<Text style={s.hint}>还没有作品。拍摄的照片和视频会保存在这里。</Text>}
-      ListFooterComponent={items.length > 0 && items.length % 30 === 0 ?
-        <Pressable style={s.chip} onPress={() => {
-          const next = history(db, items.length,30,member);
-          if (next.length) setItems([...items, ...next]);
-          else Alert.alert('已显示全部作品');
-        }}><Text style={s.hint}>加载更多</Text></Pressable> : undefined}
+      ListFooterComponent={items.length < cloud.summary.total ?
+        <Pressable style={s.chip} onPress={()=>setLimit(n=>n+30)}><Text style={s.hint}>加载更多</Text></Pressable> : undefined}
       renderItem={({ item }) => <Pressable style={s.row} onPress={() => {
-        if (mediaFile(item.filename).exists) setSelected(item);
+        if (mediaFile(item.filename).exists) setSelected(item.id);
         else Alert.alert('本机文件已不存在');
       }}>
         {item.kind === 'photo'
@@ -107,6 +111,7 @@ export function Album({ close, member }: { close: () => void; member:string }) {
         <View style={s.full}>
           <Text numberOfLines={1} style={s.title}>{flowLabel(item.movement)} · {item.operator || item.title}</Text>
           <Text style={s.hint}>{item.kind === 'photo' ? '照片' : '视频'}  ·  {item.stamp}</Text>
+          <Text style={{color:item.uploaded_at!==null?'#71DDB0':item.last_error?'#FFA692':gold,fontWeight:'600'}}>{transferLabel(item,cloud)}</Text>
         </View>
       </Pressable>} />
   </View>;
