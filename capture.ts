@@ -49,6 +49,11 @@ export function watchPreview(
 }
 
 export type RecordingPhase = 'starting' | 'recording' | 'stopping';
+export const MAX_CLIP_SECONDS = 5 * 60;
+export function clipTime(seconds: number) {
+  const elapsed = Math.min(MAX_CLIP_SECONDS, Math.max(0, Math.floor(seconds)));
+  return String(Math.floor(elapsed / 60)).padStart(2, '0') + ':' + String(elapsed % 60).padStart(2, '0');
+}
 type VideoResult = { uri: string } | undefined;
 type Recorder = {
   recordAsync(options: { maxDuration: number; progressUpdateInterval: number }): Promise<VideoResult>;
@@ -68,7 +73,8 @@ export function startClip(
   let finished = false;
   let stopSent = false;
   let timer: ReturnType<typeof setTimeout>;
-  const limit = setTimeout(() => stop(true), 65000);
+  // The platform stops at the recording limit. Allow it time to finalize the file.
+  const limit = setTimeout(() => stop(true), (MAX_CLIP_SECONDS + 5) * 1000);
   let resolve: (uri: string) => void;
   let reject: (error: Error) => void;
   const result = new Promise<string>((ok, fail) => { resolve = ok; reject = fail; });
@@ -124,7 +130,7 @@ export function startClip(
   update('starting', 0);
   timer = setTimeout(() => stop(true), 6000);
   try {
-    camera.recordAsync({ maxDuration: 60, progressUpdateInterval: 0.2 })
+    camera.recordAsync({ maxDuration: MAX_CLIP_SECONDS, progressUpdateInterval: 0.2 })
       .then(clip => finish(clip), error => finish(undefined, error));
   } catch (error) { finish(undefined, error); }
   return { result, progress, stop };

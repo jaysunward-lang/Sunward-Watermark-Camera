@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startClip, watchPreview } from './capture.ts';
+import { clipTime, startClip, watchPreview } from './capture.ts';
 
 function clock(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -58,7 +58,7 @@ function recorder(t) {
     stopRecording() { stops++; },
   };
   const clip = startClip(camera, (...args) => events.push(args), uri => late.push(uri));
-  assert.deepEqual(calls, [{ maxDuration: 60, progressUpdateInterval: 0.2 }]);
+  assert.deepEqual(calls, [{ maxDuration: 300, progressUpdateInterval: 0.2 }]);
   return { ...clip, advance, events, late, resolve, reject, stops: () => stops };
 }
 
@@ -147,14 +147,32 @@ test('a native failure releases timers and does not create a draft', async t => 
   assert.equal(r.stops(), 0);
 });
 
-test('native 60 second completion needs no extra stop tap', async t => {
+test('five minute timer rolls over at a minute and never displays more than 05:00', () => {
+  assert.deepEqual([0, 59.9, 60, 65, 299, 300, 301].map(clipTime),
+    ['00:00','00:59','01:00','01:05','04:59','05:00','05:00']);
+});
+
+test('native five minute completion needs no extra stop tap', async t => {
   const r = recorder(t);
-  for (let i = 1; i <= 60; i++) {
+  for (let i = 1; i <= 300; i++) {
     r.advance(1000);
     r.progress(i);
+    assert.equal(r.stops(),0);
   }
+  assert.deepEqual(r.events.at(-1),['recording',300]);
   r.resolve({ uri: 'full.mov' });
   assert.equal(await r.result, 'full.mov');
   r.advance(90000);
   assert.equal(r.stops(), 0);
+});
+
+test('a stalled native finish gets one stop after the five minute limit plus grace time', async t => {
+  const r = recorder(t);
+  for (let i = 1; i <= 300; i++) { r.advance(1000); r.progress(i); }
+  r.advance(4999);
+  assert.equal(r.stops(),0);
+  r.advance(1);
+  assert.equal(r.stops(),1);
+  r.resolve({uri:'final.mov'});
+  assert.equal(await r.result,'final.mov');
 });

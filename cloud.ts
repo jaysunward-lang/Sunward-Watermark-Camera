@@ -11,6 +11,7 @@ export const GALLERY = process.env.EXPO_PUBLIC_GALLERY_URL ?? '';
 export const TEAM = process.env.EXPO_PUBLIC_TEAM_URL ?? '';
 const KEY = 'sunward.private.gallery.v1';
 const CHUNK = 2 * 1024 * 1024;
+const MAX_UPLOAD = 1024 * 1024 * 1024;
 type Reply = { ok: boolean; next: number; done: boolean; protocol: string; member?:string; operator?:string; token?:string; address?:string };
 class SyncError extends Error {
   constructor(message:string,readonly retryable=false){super(message);}
@@ -27,7 +28,7 @@ function httpError(status:number,staff:boolean,joining:boolean) {
     case 404: return new SyncError('服务器未找到上传记录，请重新上传此作品',true);
     case 408: case 504:return new SyncError('上传超时，请检查网络',true);
     case 409: return new SyncError('文件与服务器的分段记录不一致，请重试',true);
-    case 413: return new SyncError('上传数据超出服务器限制，单个作品最多 256 MB');
+    case 413: return new SyncError('上传数据超出服务器限制，单个作品最多 1 GB');
     case 422: return new SyncError('文件格式或数据长度异常，请先确认本机作品可以播放或打开');
     case 429: return new SyncError('请求过于频繁，请稍后再试',true);
     default:return new SyncError('相册服务暂不可用（HTTP '+status+'）',status>=500);
@@ -69,7 +70,7 @@ async function upload(row: Capture, key: string, active: () => boolean, report: 
   if (!file.exists) throw new SyncError('找不到本机文件，请检查本机相册');
   const size=file.size;
   if(!Number.isSafeInteger(size)||size<12)throw new SyncError('本机文件为空或不完整，请检查本机相册');
-  if(size>256*1024*1024)throw new SyncError('文件超过 256 MB，请先导出备份并缩短录像');
+  if(size>MAX_UPLOAD)throw new SyncError('文件超过 1 GB，请先导出备份并缩短录像');
   const progress=(sent:number)=>report({id:row.id,kind:row.kind,stamp:row.stamp,sent,size,
     percent:sent===size?100:Math.min(99,Math.floor(sent*100/size))});
   progress(0);

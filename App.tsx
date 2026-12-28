@@ -14,13 +14,13 @@ import { releaseCapture } from 'react-native-view-shot';
 import { currentTemplate, emptyDetails, formatStamp, initialize, flowLabel, lastFlow, rememberFlow, type Flow } from './database';
 import { Home } from './Home';
 import { DetailsForm } from './DetailsForm';
-import { acceptMedia, discardDraft, prepareMedia, type Draft, supportsVideo, type Frame } from './media';
+import { acceptMedia, discardDraft, keepVideoAwake, prepareMedia, type Draft, supportsVideo, type Frame } from './media';
 import { Composer, Watermark, type RenderJob } from './Watermark';
 import { Album, Editor, Movie, gold, Icon } from './Panels';
 import { LensControls } from './LensControls';
 import { useCloud } from './cloud';
 import { CloudPanel } from './CloudPanel';
-import { CaptureError, startClip, watchPreview, type PreviewProbe, type RecordingPhase } from './capture';
+import { CaptureError, clipTime, MAX_CLIP_SECONDS, startClip, watchPreview, type PreviewProbe, type RecordingPhase } from './capture';
 
 const init = async (db: SQLiteDatabase) => initialize(db);
 const checkPreview = Platform.OS === 'ios' && supportsVideo;
@@ -89,6 +89,11 @@ function CameraScreen() {
   const video = mode === 'video';
   const recording = status === 'recording' || status === 'starting';
   const locked = status !== 'idle';
+  const keepAwake = foreground && ((video && locked && status !== 'permission') ||
+    (committing && draft?.item.kind === 'video') || cloud.progress?.kind === 'video');
+  useEffect(() => {
+    if (keepAwake) return keepVideoAwake();
+  }, [keepAwake]);
   const inCamera = !!(cloud.loaded && cloud.operator && cloud.address && permission?.granted &&
     page === 'camera' && !draft && !previewError && !restarting);
 
@@ -364,7 +369,7 @@ function CameraScreen() {
       </View> : restarting ? <View style={s.center}><ActivityIndicator color={gold}/></View> : permission?.granted ? <>
         <CameraView key={checkPreview ? 'camera' : facing + mode} ref={camera} style={StyleSheet.absoluteFill}
           facing={facing} zoom={zoom} mode={mode} flash={flash && !video ? 'on' : 'off'}
-          enableTorch={flash && video} videoQuality="720p"
+          enableTorch={flash && video} videoQuality="1080p"
           onRecordingProgress={event => clip.current?.progress(event.duration)}
           onCameraReady={() => { if (!checkPreview) setReady(true); }}
           onMountError={() => failPreview('相机连接中断，请重新打开相机。')} />
@@ -374,7 +379,7 @@ function CameraScreen() {
         <LensControls key={facing + mode} camera={camera} ready={ready}
           disabled={locked && status !== 'recording'} onZoom={setZoom} />
         {(recording || status === 'stopping') && <Text style={s.rec}>
-          {status === 'starting' ? '正在启动录像…' : status === 'stopping' ? '正在结束录像…' : '●  ' + seconds + ' / 60 秒'}
+          {status === 'starting' ? '正在启动录像…' : status === 'stopping' ? '正在结束录像…' : '●  ' + clipTime(seconds) + ' / ' + clipTime(MAX_CLIP_SECONDS)}
         </Text>}
         {status === 'permission' && <Text style={s.toast}>正在检查麦克风权限…</Text>}
         {video && !locked && ready && now - saved >= 3200 &&
@@ -423,6 +428,7 @@ function CameraScreen() {
     {status === 'saving' && <View style={[StyleSheet.absoluteFill, s.center, { backgroundColor: '#101416DE' }]}>
       <ActivityIndicator size="large" color={gold} />
       <Text style={s.label}>{video ? '正在合成视频，请保持应用在前台' : '正在生成预览'}</Text>
+      {video&&<Text style={s.help}>长视频需要更多处理时间，合成后可预览并选择上传。</Text>}
     </View>}
   </>;
 }

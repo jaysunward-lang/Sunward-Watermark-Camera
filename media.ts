@@ -8,6 +8,15 @@ const renderer = requireOptionalNativeModule<{
   watermarkVideo(video: string, overlay: string, destination: string): Promise<string>;
 }>('ExpoVideoWatermark');
 export const supportsVideo = !!renderer;
+// Expo already embeds this module in the native build. Release only our own tag.
+const awake = requireOptionalNativeModule<{
+  activate(tag:string):Promise<void>; deactivate(tag:string):Promise<void>;
+}>('ExpoKeepAwake');
+export function keepVideoAwake(){
+  const tag='sunward-video';
+  void awake?.activate?.(tag).catch(()=>{});
+  return ()=>{void awake?.deactivate?.(tag).catch(()=>{});};
+}
 const folder = new Directory(Paths.document, 'captures');
 export const mediaFile = (name: string) => new File(folder, name);
 

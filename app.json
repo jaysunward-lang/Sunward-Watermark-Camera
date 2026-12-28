@@ -2,13 +2,13 @@
   "expo": {
     "name": "Sunward记事本",
     "slug": "sunward-watermark-camera",
-    "version": "1.0.5",
+    "version": "1.0.6",
     "icon": "./assets/icon.png",
     "orientation": "portrait",
     "backgroundColor": "#101416",
     "ios": {
       "bundleIdentifier": "com.jaysunward.watermarkcamera",
-      "buildNumber": "9",
+      "buildNumber": "10",
       "supportsTablet": false,
       "infoPlist": {
         "NSPhotoLibraryAddUsageDescription": "将你选择导出的水印照片或视频保存到系统相册。"
@@ -16,7 +16,7 @@
     },
     "android": {
       "package": "com.jaysunward.watermarkcamera",
-      "versionCode": 9,
+      "versionCode": 10,
       "allowBackup": false
     },
     "plugins": [
