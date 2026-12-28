@@ -1,11 +1,37 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clipTime, startClip, watchPreview } from './capture.ts';
+import { cameraConfig, clipTime, previewMessage, startClip, watchPreview } from './capture.ts';
 
 function clock(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   return ms => t.mock.timers.tick(ms);
 }
+
+test('silent recording primes a muted photo session before the first movie frame', () => {
+  assert.deepEqual(cameraConfig('silent', true), { video: false, mute: true, priming: true });
+  assert.deepEqual(cameraConfig('silent', false), { video: true, mute: true, priming: false });
+});
+
+test('only normal video requests an audio input, even when returning from silent capture', () => {
+  for (const cold of [true, false]) {
+    assert.deepEqual(cameraConfig('picture', cold), { video: false, mute: true, priming: false });
+    assert.deepEqual(cameraConfig('video', cold), { video: true, mute: false, priming: false });
+  }
+  assert.match(previewMessage('audio'), /无声录像/);
+});
+
+test('a pending audio probe cannot re-lock silent video after switching modes', async t => {
+  const advance = clock(t);
+  let respond;
+  const result = [];
+  const cancel = watchPreview(() => new Promise(resolve => { respond = resolve; }), e => result.push(e));
+  cancel();
+  watchPreview(async () => 'ready', e => result.push(e));
+  respond('audio');
+  await Promise.resolve();
+  advance(9000);
+  assert.deepEqual(result, [undefined]);
+});
 
 test('waits for the active video output, audio input and live preview', async t => {
   const advance = clock(t);

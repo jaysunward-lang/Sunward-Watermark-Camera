@@ -5,7 +5,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
   CameraView, useCameraPermissions, useMicrophonePermissions,
-  type CameraCapturedPicture, type CameraMode, type CameraType,
+  type CameraCapturedPicture, type CameraType,
 } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
 import { File } from 'expo-file-system';
@@ -20,7 +20,7 @@ import { Album, Editor, Movie, gold, Icon } from './Panels';
 import { LensControls } from './LensControls';
 import { useCloud } from './cloud';
 import { CloudPanel } from './CloudPanel';
-import { CaptureError, clipTime, MAX_CLIP_SECONDS, startClip, watchPreview, type PreviewProbe, type RecordingPhase } from './capture';
+import { cameraConfig, CaptureError, clipTime, MAX_CLIP_SECONDS, startClip, watchPreview, type CaptureMode, type PreviewProbe, type RecordingPhase } from './capture';
 
 const init = async (db: SQLiteDatabase) => initialize(db);
 const checkPreview = Platform.OS === 'ios' && supportsVideo;
@@ -77,7 +77,8 @@ function CameraScreen() {
   const [foreground, setForeground] = useState(AppState.currentState !== 'background');
   const [restarting, setRestarting] = useState(false);
   const clip = useRef<ReturnType<typeof startClip> | undefined>(undefined);
-  const [mode, setMode] = useState<CameraMode>('picture');
+  const [mode, setMode] = useState<CaptureMode>('picture');
+  const [silentPrimed, setSilentPrimed] = useState(false);
   const [facing, setFacing] = useState<CameraType>('back');
   const [flash, setFlash] = useState(false);
   const [now, setNow] = useState(Date.now);
@@ -86,7 +87,9 @@ function CameraScreen() {
   const [status, setStatus] = useState<'idle' | 'permission' | RecordingPhase | 'saving'>('idle');
   const [seconds, setSeconds] = useState(0);
   const [saved, setSaved] = useState(0);
-  const video = mode === 'video';
+  const video = mode !== 'picture';
+  const silent = mode === 'silent';
+  const config = cameraConfig(mode, checkPreview && !silentPrimed);
   const recording = status === 'recording' || status === 'starting';
   const locked = status !== 'idle';
   const keepAwake = foreground && ((video && locked && status !== 'permission') ||
@@ -100,6 +103,7 @@ function CameraScreen() {
   function resetPreview() {
     setPreviewError('');
     setReady(false);
+    setSilentPrimed(false);
     setZoom(0);
   }
   function restartCamera() {
@@ -124,12 +128,13 @@ function CameraScreen() {
     return watchPreview(async () => {
       const view = camera.current?._cameraRef.current as unknown as PreviewProbe | null;
       if (!view) return 'session';
-      return view.sunwardPreviewStatus(video, facing === 'front');
+      return view.sunwardPreviewStatus(config.video, facing === 'front');
     }, error => {
       if (error) failPreview(error);
+      else if (config.priming) setSilentPrimed(true);
       else setReady(true);
     });
-  }, [inCamera, foreground, ready, facing, video]);
+  }, [inCamera, foreground, ready, facing, mode, config.video, config.priming]);
 
   useEffect(() => {
     if (!restarting) return;
@@ -158,12 +163,13 @@ function CameraScreen() {
     }
   },[cloud.failure]);
   useEffect(() => {
+    let current = true;
     const changing = AppState.addEventListener('change', state => {
       if (state === 'active') {
         setForeground(true);
         void refresh();
-        if (video) void refreshMic().then(result => {
-          if (!result.granted && !busy.current) {
+        if (mode === 'video') void refreshMic().then(result => {
+          if (current && !result.granted && !busy.current) {
             resetPreview();
             setMode('picture');
           }
@@ -182,8 +188,8 @@ function CameraScreen() {
       else setPage(origin.current);
       return true;
     });
-    return () => { changing.remove(); back.remove(); };
-  }, [page, locked, video, refresh, refreshMic, draft,cloud.operator]);
+    return () => { current = false; changing.remove(); back.remove(); };
+  }, [page, locked, mode, refresh, refreshMic, draft,cloud.operator]);
 
   useEffect(() => {
     if (page !== 'camera' || locked || draft) return;
@@ -204,9 +210,9 @@ function CameraScreen() {
     resetPreview();
     setPage(next);
   }
-  async function changeMode(next: CameraMode) {
+  async function changeMode(next: CaptureMode) {
     if (mode === next || busy.current) return;
-    if (next === 'video' && !supportsVideo) {
+    if (next !== 'picture' && !supportsVideo) {
       Alert.alert('需要安装原生版', '当前运行环境没有视频水印组件。请安装 Sunward记事本原生版后再录制。');
       return;
     }
@@ -215,21 +221,23 @@ function CameraScreen() {
       setStatus('permission');
       try {
         if (!(await askMic()).granted) {
-          Alert.alert('需要麦克风权限', '请允许 Sunward记事本使用麦克风，再切换到视频。', [
-            { text: '取消' }, { text: '去设置', onPress: () => void Linking.openSettings() },
+          Alert.alert('需要麦克风权限', '有声视频需要麦克风权限。也可以选择无声录像，只录画面。', [
+            { text: '取消', style: 'cancel' }, { text: '无声录像', onPress: () => void changeMode('silent') },
+            { text: '去设置', onPress: () => void Linking.openSettings() },
           ]);
           return;
         }
       } catch {
-        Alert.alert('无法访问麦克风', '请检查麦克风权限，再切换到视频。');
+        Alert.alert('无法访问麦克风', '可选择「无声录像」继续拍摄，或检查麦克风权限后重试。');
         return;
       } finally {
         busy.current = false;
         setStatus('idle');
       }
     }
-    resetPreview();
-    setFlash(false);
+    // Discard the interrupted audio session, even when its queue is stuck.
+    if (checkPreview && mode === 'video' && next === 'silent') restartCamera();
+    else { resetPreview(); setFlash(false); }
     setMode(next);
   }
 
@@ -239,7 +247,7 @@ function CameraScreen() {
       clip.current.stop();
       return;
     }
-    if (!device || !foreground || !ready || busy.current || !cloud.address) return;
+    if (!device || !foreground || !ready || config.priming || busy.current || !cloud.address) return;
     busy.current = true;
     let snapshot: string | undefined;
     let source: string | undefined;
@@ -270,7 +278,9 @@ function CameraScreen() {
     } catch (error) {
       if (__DEV__) console.error(error);
       if (video && !source) {
-        failPreview(error instanceof CaptureError ? error.message : '录像中断，请检查麦克风和剩余空间，再重新打开相机。');
+        failPreview(error instanceof CaptureError ? error.message : silent
+          ? '无声录像中断，请检查镜头是否被占用和手机剩余空间。'
+          : '录像中断，请检查麦克风和剩余空间，或改用无声录像。');
       } else {
         Alert.alert('未能保存作品', '请检查相机权限和剩余空间后重试。视频合成时请保持应用在前台。');
       }
@@ -312,11 +322,11 @@ function CameraScreen() {
   if(draft) return <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
     <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{flexGrow:1}}>
     <View style={[s.top,{justifyContent:'space-between'}]}>
-      <Text style={s.label}>{flowLabel(draft.item.movement)} · {draft.item.kind==='photo'?'照片':'视频'}预览</Text>
+      <Text style={s.label}>{flowLabel(draft.item.movement)} · {draft.item.kind==='photo'?'照片':silent?'无声视频':'视频'}预览</Text>
       <Text style={s.small}>尚未上传</Text>
     </View>
     <View style={[s.finder,{minHeight:130}]}>
-      {draft.item.kind==='photo'?<Image source={{uri:draft.file.uri}} resizeMode="contain" style={{flex:1}}/>:<Movie uri={draft.file.uri}/>}
+      {draft.item.kind==='photo'?<Image source={{uri:draft.file.uri}} resizeMode="contain" style={{flex:1}}/>:<Movie uri={draft.file.uri} silent={silent}/>}
     </View>
     <View style={s.review}>
       <Text style={s.reviewBy}>{draft.item.operator}  ·  {draft.item.stamp}</Text>
@@ -363,12 +373,15 @@ function CameraScreen() {
       {previewError ? <View style={s.center}>
         <Text style={s.label}>{video ? '暂时无法录像' : '取景未就绪'}</Text>
         <Text style={s.help}>{previewError}</Text>
-        <Pressable style={s.button} disabled={locked} onPress={restartCamera}>
-          <Text style={s.dark}>重新打开相机</Text>
+        {mode === 'video' && <Pressable style={s.button} disabled={locked} onPress={() => changeMode('silent')}>
+          <Text style={s.dark}>通话中？改用无声录像</Text>
+        </Pressable>}
+        <Pressable style={mode === 'video' ? s.retry : s.button} disabled={locked} onPress={restartCamera}>
+          <Text style={mode === 'video' ? s.small : s.dark}>重新打开相机</Text>
         </Pressable>
       </View> : restarting ? <View style={s.center}><ActivityIndicator color={gold}/></View> : permission?.granted ? <>
         <CameraView key={checkPreview ? 'camera' : facing + mode} ref={camera} style={StyleSheet.absoluteFill}
-          facing={facing} zoom={zoom} mode={mode} flash={flash && !video ? 'on' : 'off'}
+          facing={facing} zoom={zoom} mute={config.mute} mode={config.video ? 'video' : 'picture'} flash={flash && !video ? 'on' : 'off'}
           enableTorch={flash && video} videoQuality="1080p"
           onRecordingProgress={event => clip.current?.progress(event.duration)}
           onCameraReady={() => { if (!checkPreview) setReady(true); }}
@@ -379,8 +392,10 @@ function CameraScreen() {
         <LensControls key={facing + mode} camera={camera} ready={ready}
           disabled={locked && status !== 'recording'} onZoom={setZoom} />
         {(recording || status === 'stopping') && <Text style={s.rec}>
-          {status === 'starting' ? '正在启动录像…' : status === 'stopping' ? '正在结束录像…' : '●  ' + clipTime(seconds) + ' / ' + clipTime(MAX_CLIP_SECONDS)}
+          {silent ? '无声  ' : ''}{status === 'starting' ? '正在启动录像…' : status === 'stopping' ? '正在结束录像…' : '●  ' + clipTime(seconds) + ' / ' + clipTime(MAX_CLIP_SECONDS)}
         </Text>}
+        {silent && !locked && ready && now - saved >= 3200 &&
+          <Text pointerEvents="none" style={s.silent}>无声录像 · 只录画面</Text>}
         {status === 'permission' && <Text style={s.toast}>正在检查麦克风权限…</Text>}
         {video && !locked && ready && now - saved >= 3200 &&
           <Pressable accessibilityRole="button" accessibilityLabel="重新打开相机" hitSlop={8}
@@ -404,12 +419,12 @@ function CameraScreen() {
         style={{paddingVertical:9,paddingHorizontal:14,borderRadius:17,backgroundColor:value===movement?gold:'#263136'}}>
         <Text style={[s.small,value===movement&&s.dark]}>{flowLabel(value)}</Text>
       </Pressable>)}
-      <Pressable hitSlop={10} disabled={locked} onPress={() => changeMode('picture')}>
-        <Text style={[s.small, !video && s.active]}>照片</Text>
-      </Pressable>
-      <Pressable hitSlop={10} disabled={locked} onPress={() => changeMode('video')}>
-        <Text style={[s.small, video && s.active]}>视频</Text>
-      </Pressable>
+      {(['picture','video','silent'] as const).map(value =>
+        <Pressable key={value} accessibilityRole="button" accessibilityState={{selected:mode === value}}
+          accessibilityHint={value === 'silent' ? '通话时只录画面，不使用麦克风' : undefined}
+          style={s.mode} disabled={locked} onPress={() => changeMode(value)}>
+          <Text style={[s.small, mode === value && s.active]}>{value === 'picture' ? '照片' : value === 'video' ? '视频' : '无声录像'}</Text>
+        </Pressable>)}
     </View>
     <View style={s.controls}>
       <Pressable disabled={locked} style={s.side} onPress={() => open('album')}>
@@ -450,7 +465,8 @@ const s = StyleSheet.create({
   button: { backgroundColor: gold, paddingVertical: 14, paddingHorizontal: 24, borderRadius: 24 },
   small: { color: '#D1D6D9', fontSize: 14, fontWeight: '500' },
   active: { color: gold, fontWeight: '800' },
-  modes: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', height: 64, gap: 19 },
+  modes: { flexDirection: 'row', justifyContent: 'space-evenly', alignItems: 'center', minHeight: 64 },
+  mode: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' },
   controls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly', paddingBottom: 22 },
   side: { width: 66, alignItems: 'center', gap: 7, paddingVertical: 6 },
   ring: { width: 78, height: 78, borderRadius: 40, borderWidth: 3, borderColor: 'white',
@@ -462,6 +478,9 @@ const s = StyleSheet.create({
     top: 16, borderRadius: 18, overflow: 'hidden', paddingHorizontal: 14, paddingVertical: 6 },
   restart: { position:'absolute', top:12, right:12, backgroundColor:'#101416CC', paddingHorizontal:12,
     paddingVertical:8, borderRadius:18 },
+  retry: { paddingVertical:12, paddingHorizontal:20 },
+  silent: { position:'absolute', top:12, left:12, color:gold, backgroundColor:'#101416E6',
+    fontSize:14, fontWeight:'600', paddingHorizontal:12, paddingVertical:8, borderRadius:18, overflow:'hidden' },
   toast: { position: 'absolute', alignSelf: 'center', top: 22, backgroundColor: '#101416CC',
     paddingHorizontal: 18, paddingVertical: 10, color: 'white', borderRadius: 20, overflow: 'hidden' },
 });

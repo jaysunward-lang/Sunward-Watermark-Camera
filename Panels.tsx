@@ -67,8 +67,13 @@ export function Editor({ initial, address, close, apply }: {
   </KeyboardAvoidingView>;
 }
 
-export function Movie({ uri }: { uri: string }) {
-  const player = useVideoPlayer(uri);
+export function Movie({ uri, silent = false }: { uri: string; silent?: boolean }) {
+  const player = useVideoPlayer(uri, player => {
+    if (silent) {
+      player.muted = true;
+      player.audioMixingMode = 'mixWithOthers';
+    }
+  });
   return <VideoView style={s.full} player={player} contentFit="contain" nativeControls />;
 }
 

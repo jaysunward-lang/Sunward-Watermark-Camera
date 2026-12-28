@@ -4,13 +4,24 @@ export type PreviewProbe = {
   sunwardPreviewStatus(video: boolean, front: boolean): Promise<string>;
 };
 
+export type CaptureMode = 'picture' | 'video' | 'silent';
+
+// A new iOS view defaults to an unmuted photo session. Apply mute and
+// confirm that session before enabling the movie output, even on a remount.
+// This avoids briefly attaching an audio input as native props are applied.
+export function cameraConfig(mode: CaptureMode, needsPriming: boolean) {
+  const priming = mode === 'silent' && needsPriming;
+  const video = mode !== 'picture' && !priming;
+  return { video, mute: mode !== 'video', priming };
+}
+
 export function previewMessage(reason: string) {
   switch (reason) {
-    case 'audio': return '麦克风未就绪。请确认麦克风权限并结束通话。';
+    case 'audio': return '麦克风不可用。通话中可以选择「无声录像」，只录画面。';
     case 'video': return '录像通道未就绪，请重新打开相机。';
     case 'photo': return '拍照功能未就绪，请重新打开相机。';
     case 'preview': return '取景画面没有启动，请重新打开相机。';
-    default: return '相机未能启动，请结束通话或关闭占用镜头的应用。';
+    default: return '相机未能启动，请检查是否有其他应用正在使用摄像头。';
   }
 }
 
