@@ -6,6 +6,7 @@ import * as SecureStore from 'expo-secure-store';
 import { autoUpload, nextUpload, queueHistory, queueOne, retryUploads, setAutoUpload, uploadFailure,
   uploadSuccess, uploadSummary, type Capture, type Connection } from './database';
 import { mediaFile } from './media';
+import type { Maintenance } from './notebook';
 
 export const GALLERY = process.env.EXPO_PUBLIC_GALLERY_URL ?? '';
 export const TEAM = process.env.EXPO_PUBLIC_TEAM_URL ?? '';
@@ -35,14 +36,18 @@ function httpError(status:number,staff:boolean,joining:boolean) {
   }
 }
 
-async function request(key: string, suffix = '', body?: string | Uint8Array<ArrayBuffer>, join=false) {
+export class NotebookDenied extends Error {
+  constructor(){super('当前登记暂未开通记事本，请联系负责人。')}
+}
+async function request(key: string, suffix = '', body?: string | Uint8Array<ArrayBuffer>, join=false, notebook=false) {
   const staff=key.startsWith('sw3.');
+  if(notebook&&!staff)throw new NotebookDenied();
   const base=staff ? TEAM : GALLERY;
   if (!/^https:\/\/[a-z0-9.-]+$/.test(base)) throw new SyncError('此安装包未配置云相册');
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), body === undefined ? 12000 : 90000);
+  const timer = setTimeout(() => abort.abort(), body === undefined || notebook ? 12000 : 90000);
   try {
-    const res = await fetch(base + (join?'/api/join':'/api/sync') + suffix, {
+    const res = await fetch(base + (notebook?'/api/notebook':join?'/api/join':'/api/sync') + suffix, {
       method: body === undefined ? 'GET' : typeof body === 'string' ? 'POST' : 'PUT',
       signal: abort.signal, redirect: 'error', credentials: 'omit',
       headers: {
@@ -52,12 +57,21 @@ async function request(key: string, suffix = '', body?: string | Uint8Array<Arra
       },
       body
     });
+    if (notebook && !res.ok) {
+      if(res.status===401||res.status===403)throw new NotebookDenied();
+      if(res.status===400||res.status===413)throw new SyncError('请检查叉车编号、日期和保养内容。');
+      if(res.status===409)throw new SyncError('此记录已提交，请联系负责人核对。');
+      throw new SyncError('记事本暂时无法连接，请稍后重试。');
+    }
     if (!res.ok) throw httpError(res.status,staff,join);
     const data = await res.json().catch(()=>null) as Reply|null;
+    if(notebook && (data?.ok!==true || data.protocol!=='sunward-1' || (body!==undefined&&data.done!==true)))
+      throw new SyncError('未收到记事本确认，请稍后重试。');
     if (!data?.ok || data.protocol !== 'sunward-1') throw new SyncError('相册未返回有效确认，请检查网络后重试',true);
     return data;
   } catch(e) {
-    if(e instanceof SyncError)throw e;
+    if(e instanceof SyncError||e instanceof NotebookDenied)throw e;
+    if(notebook)throw new SyncError('无法连接记事本，请联网后重试。');
     if(abort.signal.aborted)throw new SyncError('连接超时，请保持应用在前台并检查网络',true);
     throw new SyncError('网络中断或无法连接相册，请检查网络',true);
   } finally {
@@ -277,6 +291,10 @@ export function useCloud(db: Connection) {
     setAutoUpload(db,true);setEnabled(true);
   }
   return {
+    async notebook(entry?:Maintenance & {id:string}){
+      if(!identity?.member)throw new NotebookDenied();
+      await request(identity.key,'',entry?JSON.stringify(entry):undefined,false,true);
+    },
     address:identity?.address, addressStatus, retryAddress:()=>setAddressAttempt(count=>count+1),
     completed,finishedKind,progress,failure,loaded,enabled,member,operator:identity?.operator||'',paired:!!identity,summary,status,connect,toggle,retryOne,
     readFailed,retryIdentity(){setLoaded(false);setReadFailed(false);setReadAttempt(n=>n+1);},

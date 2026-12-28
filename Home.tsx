@@ -26,7 +26,7 @@ function Illustration({ book=false }:{ book?:boolean }) {
   </Svg>;
 }
 
-export function Home({cloud,open}:{cloud:Cloud;open:(page:'camera'|'album'|'cloud')=>void}) {
+export function Home({cloud,open}:{cloud:Cloud;open:(page:'camera'|'album'|'cloud'|'notebook')=>void}) {
   const {pending,failed,synced}=cloud.summary;
   const status=cloud.progress?'上传中 '+cloud.progress.percent+'%':failed?failed+' 项上传失败':
     pending?pending+' 项待上传':synced?'已上传 '+synced+' 项':'暂无上传';
@@ -44,11 +44,12 @@ export function Home({cloud,open}:{cloud:Cloud;open:(page:'camera'|'album'|'clou
         <Text style={[h.subtitle,h.ink]}>拍照 · 录像</Text></View>
       <Illustration/>
     </Pressable>
-    <View accessible accessibilityLabel="记事本，暂未开放" accessibilityState={{disabled:true}} style={h.card}>
+    <Pressable accessibilityRole="button" accessibilityLabel="记事本" onPress={()=>open('notebook')}
+      style={({pressed})=>[h.card,{opacity:pressed?0.84:1}]}>
       <View style={h.copy}><Text style={h.name}>记事本</Text>
-        <Text style={h.subtitle}>暂未开放</Text></View>
+        <Text style={h.subtitle}>工作记录</Text></View>
       <Illustration book/>
-    </View>
+    </Pressable>
     <View style={h.links}>
       <Pressable accessibilityRole="button" style={h.link} onPress={()=>open('album')}>
         <Icon name="album"/><Text style={h.action}>本机相册</Text>

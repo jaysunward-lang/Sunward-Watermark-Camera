@@ -1,6 +1,6 @@
 {
   "name": "sunward-watermark-camera",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "main": "index.ts",
   "type": "module",
   "scripts": {
@@ -10,7 +10,7 @@
     "ios": "expo run:ios",
     "typecheck": "tsc --noEmit",
     "db:demo": "node --experimental-strip-types sqlite-demo.mjs",
-    "test": "node --experimental-strip-types --test database.test.mjs capture.test.mjs"
+    "test": "node --experimental-strip-types --test database.test.mjs capture.test.mjs notebook.test.mjs"
   },
   "private": true,
   "expo": {

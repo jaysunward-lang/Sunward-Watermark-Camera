@@ -13,6 +13,7 @@ import { SQLiteProvider, useSQLiteContext, type SQLiteDatabase } from 'expo-sqli
 import { releaseCapture } from 'react-native-view-shot';
 import { currentTemplate, emptyDetails, formatStamp, initialize, flowLabel, lastFlow, rememberFlow, type Flow } from './database';
 import { Home } from './Home';
+import { Notebook } from './NotebookScreen';
 import { DetailsForm } from './DetailsForm';
 import { acceptMedia, discardDraft, keepVideoAwake, prepareMedia, type Draft, supportsVideo, type Frame } from './media';
 import { Composer, Watermark, type RenderJob } from './Watermark';
@@ -57,7 +58,7 @@ export default function App() {
 function CameraScreen() {
   const db = useSQLiteContext();
   const [template, setTemplate] = useState(() => currentTemplate(db));
-  const [page, setPage] = useState<'home' | 'camera' | 'album' | 'editor' | 'cloud'>('home');
+  const [page, setPage] = useState<'home' | 'camera' | 'album' | 'editor' | 'cloud' | 'notebook'>('home');
   const origin=useRef<'home'|'camera'>('home');
   const cloud = useCloud(db);
   const [movement,setMovement]=useState<Flow>(()=>lastFlow(db));
@@ -183,7 +184,7 @@ function CameraScreen() {
     });
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       if (locked || draft) return true;
-      if (!cloud.operator || page === 'home') return false;
+      if (!cloud.operator || page === 'home' || page === 'notebook') return false;
       if (page === 'camera') goHome();
       else setPage(origin.current);
       return true;
@@ -204,7 +205,7 @@ function CameraScreen() {
     setMode('picture');
     setPage('home');
   }
-  function open(next: 'camera'|'editor' | 'album' | 'cloud') {
+  function open(next: 'camera'|'editor' | 'album' | 'cloud' | 'notebook') {
     if(busy.current)return;
     origin.current=page==='camera'?'camera':'home';
     resetPreview();
@@ -319,6 +320,7 @@ function CameraScreen() {
   </View>;
   if(!cloud.operator)return <CloudPanel key="registration" cloud={cloud} close={goHome}/>;
   if(page==='home')return <Home cloud={cloud} open={open}/>;
+  if(page==='notebook')return <Notebook key={cloud.member} cloud={cloud} close={goHome}/>;
   if(draft) return <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
     <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{flexGrow:1}}>
     <View style={[s.top,{justifyContent:'space-between'}]}>
